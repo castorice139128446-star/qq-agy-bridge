@@ -65,7 +65,10 @@
     "enabled": true, "maxFileBytes": 524288000, "maxDiskBytes": 2147483648, "flashThresholdBytes": 104857600,
     "downloadTimeoutMs": 600000, "uploadTimeoutMs": 600000, "retentionHours": 24, "maxQueued": 4, "maxPerHourPerChat": 10
   },
-  "qzoneDaily": { "enabled": true, "hour": 14, "minute": 30, "startupCatchupDelayMs": 15000 },
+  "qzoneDaily": {
+    "_comment": "topics 可选，填写希望机器人关注的游戏或兴趣话题（如 [\"原神\", \"无畏契约\"]），用于空间日更选题与群热点记录；留空则按人设和日常自由发挥。",
+    "enabled": true, "hour": 14, "minute": 30, "startupCatchupDelayMs": 15000, "topics": []
+  },
   "qzoneComments": { "enabled": true, "intervalMs": 3600000, "startupDelayMs": 60000, "maxPosts": 12, "maxRepliesPerRun": 5, "maxDraftsPerRun": 10, "likeFriends": true, "maxLikesPerRun": 5, "maxFriendPostAgeMs": 259200000 },
   "stickers": { "enabled": true, "maxCount": 300, "maxCatalogInPrompt": 24 },
   "imageSearch": {

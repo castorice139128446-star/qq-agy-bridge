@@ -232,7 +232,7 @@ sudo -u hakimi nano /opt/qq-agy-bridge/config.json
     }
   },
   "imageSearch": { "enabled": true, "maxCountPerTurn": 4 },
-  "qzoneDaily": { "enabled": true, "hour": 14, "minute": 30 },
+  "qzoneDaily": { "enabled": true, "hour": 14, "minute": 30, "topics": [] },
   "qzoneComments": { "enabled": true, "intervalMs": 3600000, "likeFriends": true },
   "fileTransfer": { "enabled": true, "maxFileBytes": 524288000, "flashThresholdBytes": 104857600 },
   "webui": { "enabled": true },
@@ -245,6 +245,7 @@ sudo -u hakimi nano /opt/qq-agy-bridge/config.json
 - **`brain.openaiFallback`（强烈推荐开启）**：当 `agy` 周额度用完或 Google 账号临时触发风控验证时自动无缝兜底，且支持多模态直传本轮图片/视频截图；待主账号恢复后自动切回 `agy`。
 - **`imageGen.codex.enabled`**：云服务器上一般未安装 Codex CLI，直接设为 `false` 并配置 `imageGen.relay` 即可走中转画图；若不需要绘图，把 `imageGen.enabled` 设为 `false`。
 - **国内服务器独立代理**：只需编辑 `/etc/hakimi/proxy.env` 取消注释 `AGY_PROXY_URL=http://你的代理:端口` 并重启 `hakimi-bridge`。该代理**仅注入 `agy` 子进程**，Linux QQ、SnowLuma 和桥接本身全部保持直连。
+- **`qzoneDaily.topics`（可选）**：填写希望机器人偏好的游戏或兴趣话题列表（如 `["原神", "星穹铁道", "无畏契约"]`），会自动用于空间日更选题和群热点事件记录；留空 `[]` 则完全按人设与日常自由发挥。
 - **可选 `/agy` 远程运维**：如需在 QQ 里发 `/agy <指令>` 远程维护服务器，可配置 `agyOps` 并托管 `deploy/linux/hakimi-ops-server.mjs`。
 
 ---

@@ -58,8 +58,10 @@ function scheduler(file, clock, fetcher, overrides = {}) {
 test('默认配置和空间短文本校验', () => {
   const config = makeConfig();
   assert.deepEqual(config.presence, { enabled: true, onlineStatus: 10, offlineStatus: 41, extStatus: 0, batteryStatus: 0 });
-  assert.deepEqual(config.qzoneDaily, { enabled: true, hour: 14, minute: 30, startupCatchupDelayMs: 15000 });
+  assert.deepEqual(config.qzoneDaily, { enabled: true, hour: 14, minute: 30, startupCatchupDelayMs: 15000, topics: [] });
   assert.throws(() => makeConfig({ qzoneDaily: { minute: 60 } }), /minute/u);
+  assert.throws(() => makeConfig({ qzoneDaily: { topics: ['含换行\n不行'] } }), /topics/u);
+  assert.deepEqual(makeConfig({ qzoneDaily: { topics: [' 原神 ', '原神', '王者荣耀'] } }).qzoneDaily.topics, ['原神', '王者荣耀']);
   assert.throws(() => makeConfig({ presence: { offlineStatus: 1.5 } }), /offlineStatus/u);
   assert.equal(cleanQzonePost('<thinking>hidden</thinking>' + post), post);
   const decimalPost = '23.5 度刚刚好～喝了 1.2 升水。风很轻~。出来走走。晚点回家。';
@@ -560,7 +562,7 @@ test('空间凭据失败只区分明确的未登录返回码，HTTP 状态和其
   }
 });
 
-test('collectRecentQzonePosts 支持 includeToday，qzonePrompt 偏向二游与无畏契约动态', (t) => {
+test('collectRecentQzonePosts 支持 includeToday，qzonePrompt 默认通用并按 topics 定制选题', (t) => {
   const file = ledgerFile(t);
   writeFileSync(file, JSON.stringify({
     '2026-12-24': { status: 'posted', content: '昨天抽卡' },
@@ -571,8 +573,10 @@ test('collectRecentQzonePosts 支持 includeToday，qzonePrompt 偏向二游与�
     { date: '2026-12-24', content: '昨天抽卡' },
     { date: '2026-12-25', content: '今天星铁前瞻' },
   ]);
-  const prompt = qzonePrompt('测试人设', '2026-12-25', [], false, false, []);
-  assert.match(prompt, /原神.*星穹铁道.*绝区零.*无畏契约.*王者荣耀/u);
-  const rotated = qzonePrompt('测试人设', '2026-12-25', [], false, false, [{ date: '2026-12-24', content: '昨天抽卡' }]);
-  assert.match(rotated, /原神\/星铁\/绝区零\/其他热门二游\/无畏契约\/王者荣耀/u);
+  const generic = qzonePrompt('测试人设', '2026-12-25', [], false, false, []);
+  assert.match(generic, /结合你的人设兴趣/u);
+  assert.doesNotMatch(generic, /原神|星穹铁道|绝区零|无畏契约|王者荣耀/u);
+  const custom = qzonePrompt('测试人设', '2026-12-25', [], false, false, [{ date: '2026-12-24', content: '昨天抽卡' }], ['原神', '王者荣耀']);
+  assert.match(custom, /选题以原神、王者荣耀为主/u);
+  assert.match(custom, /优先在原神\/王者荣耀的新动态/u);
 });

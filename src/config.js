@@ -148,6 +148,9 @@ export function makeConfig(overrides = {}) {
   int(qzoneDaily.hour, 'qzoneDaily.hour', 0, 23);
   int(qzoneDaily.minute, 'qzoneDaily.minute', 0, 59);
   int(qzoneDaily.startupCatchupDelayMs, 'qzoneDaily.startupCatchupDelayMs', 0, 300000);
+  if (qzoneDaily.topics.length > 20 || qzoneDaily.topics.some((topic) => /[\x00-\x1f\x7f\u2028\u2029]/u.test(topic) || Array.from(topic).length > 30)) {
+    throw new Error('qzoneDaily.topics 最多 20 项，每项不超过 30 字且不能包含换行或控制字符');
+  }
   int(qzoneComments.intervalMs, 'qzoneComments.intervalMs', 60000, 86400000);
   int(qzoneComments.startupDelayMs, 'qzoneComments.startupDelayMs', 0, 3600000);
   int(qzoneComments.maxPosts, 'qzoneComments.maxPosts', 1, 20);
