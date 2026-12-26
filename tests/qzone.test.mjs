@@ -572,5 +572,7 @@ test('collectRecentQzonePosts 支持 includeToday，qzonePrompt 偏向二游与�
     { date: '2026-12-25', content: '今天星铁前瞻' },
   ]);
   const prompt = qzonePrompt('测试人设', '2026-12-25', [], false, false, []);
-  assert.match(prompt, /原神.*星穹铁道.*绝区零.*无畏契约/u);
+  assert.match(prompt, /原神.*星穹铁道.*绝区零.*无畏契约.*王者荣耀/u);
+  const rotated = qzonePrompt('测试人设', '2026-12-25', [], false, false, [{ date: '2026-12-24', content: '昨天抽卡' }]);
+  assert.match(rotated, /原神\/星铁\/绝区零\/其他热门二游\/无畏契约\/王者荣耀/u);
 });
