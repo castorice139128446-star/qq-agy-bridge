@@ -1,7 +1,7 @@
 {
   "name": "qq-agy-bridge",
   "version": "1.0.0",
-  "description": "Zero-dependency Node.js 24 QQ OneBot v11 bridge powered by Antigravity CLI (agy) with layered memory, multimodal media understanding, image search/gen, Qzone automation, and local WebUI.",
+  "description": "Zero-dependency Node.js 24 QQ OneBot v11 bridge for Linux servers (tuned for 2C4G Ubuntu 24.04 x86_64), powered by Antigravity CLI (agy) + SnowLuma + update-locked Linux QQ.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -11,11 +11,13 @@
   "keywords": [
     "qq-bot",
     "onebot-v11",
+    "snowluma",
+    "linux-qq",
     "antigravity",
     "gemini",
     "nodejs",
-    "ai-chatbot",
-    "qzone"
+    "ubuntu",
+    "2c4g"
   ],
   "engines": { "node": ">=24.0.0" },
   "scripts": { "start": "node src/index.js", "test": "node --test" }

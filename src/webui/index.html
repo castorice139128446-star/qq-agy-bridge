@@ -11,7 +11,7 @@
     <div class="auth-card">
       <div class="brand-mark">✦</div>
       <h1 id="auth-title">吉米奈本地控制台</h1>
-      <p class="muted">仅限本机访问。建议直接双击目录里的 <code>打开控制台.bat</code> 自动登录，或粘贴 <code>data/webui.token</code> 中的密钥：</p>
+      <p class="muted">仅限服务器本机访问（建议通过 SSH 转发 <code>ssh -L 3199:127.0.0.1:3199</code> 打开），请粘贴 <code>data/webui.token</code> 中的 64 位本地密钥：</p>
       <form id="auth-form" class="stack-sm">
         <input id="auth-token-input" type="password" autocomplete="off" placeholder="粘贴 64 位本地访问密钥…" required>
         <div id="auth-error" class="form-error hidden"></div>
