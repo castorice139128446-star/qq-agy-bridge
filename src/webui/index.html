@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>吉米奈本地控制台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="brand-mark">✦</div>
+      <h1 id="auth-title">吉米奈本地控制台</h1>
+      <p class="muted">仅限本机访问。建议直接双击目录里的 <code>打开控制台.bat</code> 自动登录，或粘贴 <code>data/webui.token</code> 中的密钥：</p>
+      <form id="auth-form" class="stack-sm">
+        <input id="auth-token-input" type="password" autocomplete="off" placeholder="粘贴 64 位本地访问密钥…" required>
+        <div id="auth-error" class="form-error hidden"></div>
+        <button type="submit" class="btn btn-primary">进入控制台</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-shell" class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">✦</div>
+        <div class="brand-text">
+          <div class="brand-name" id="bot-name">吉米奈</div>
+          <div class="brand-sub" id="bot-self-id">本地控制台</div>
+        </div>
+      </div>
+
+      <div class="status-pill-wrap">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-label" id="status-label">正在连接…</span>
+      </div>
+
+      <nav class="nav" id="nav-list" aria-label="主导航">
+        <button class="nav-item active" data-view="overview" type="button">
+          <span class="nav-icon">◈</span><span>运行总览</span>
+        </button>
+        <button class="nav-item" data-view="persona" type="button">
+          <span class="nav-icon">✎</span><span>人设编辑</span>
+        </button>
+        <button class="nav-item" data-view="memory" type="button">
+          <span class="nav-icon">◎</span><span>记忆档案</span>
+        </button>
+        <button class="nav-item" data-view="qzone" type="button">
+          <span class="nav-icon">☼</span><span>空间动态</span>
+        </button>
+        <button class="nav-item" data-view="stickers" type="button">
+          <span class="nav-icon">☺</span><span>表情包库</span>
+        </button>
+        <button class="nav-item" data-view="reminders" type="button">
+          <span class="nav-icon">◷</span><span>定时提醒</span>
+        </button>
+        <button class="nav-item" data-view="logs" type="button">
+          <span class="nav-icon">≡</span><span>运行日志</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="tiny muted" id="last-refresh">尚未刷新</div>
+        <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button">立即刷新</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title" class="view-title">运行总览</h2>
+          <p id="view-subtitle" class="view-subtitle">实时状态、今日统计与各模块健康度</p>
+        </div>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <!-- 总览 -->
+      <section class="view active" id="view-overview">
+        <div class="stat-grid" id="overview-cards"></div>
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <h3>今日空间与巡检</h3>
+              <button class="btn btn-ghost btn-sm" data-jump="qzone" type="button">查看全部</button>
+            </div>
+            <div id="overview-qzone" class="kv-list"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>模块运行健康</h3>
+              <button class="btn btn-ghost btn-sm" data-jump="logs" type="button">看日志</button>
+            </div>
+            <div id="overview-modules" class="kv-list"></div>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-head">
+            <h3>活跃会话统计</h3>
+            <span class="badge" id="overview-sessions-count">0 个会话</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>类型</th>
+                  <th>群号 / QQ</th>
+                  <th>累计消息</th>
+                  <th>已撤回</th>
+                  <th>会话轮换</th>
+                  <th>记忆文件</th>
+                </tr>
+              </thead>
+              <tbody id="overview-sessions-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- 人设编辑 -->
+      <section class="view" id="view-persona">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>人设正文（data/persona.md）</h3>
+              <p class="tiny muted">保存后无需重启，下一轮对话自动检测到哈希变更并生效。</p>
+            </div>
+            <div class="row-gap">
+              <span class="badge" id="persona-hash">hash: -</span>
+              <span class="badge" id="persona-count">0 / 4000 字</span>
+            </div>
+          </div>
+          <div id="persona-warn" class="banner banner-warn hidden">
+            当前字数超过模型单轮读取上限（4000 字），超出部分会自动截断，建议适当精简。
+          </div>
+          <textarea id="persona-editor" class="code-area persona-area" spellcheck="false" placeholder="正在读取人设…"></textarea>
+          <div class="card-foot">
+            <span class="tiny muted" id="persona-updated">上次更新：-</span>
+            <div class="row-gap">
+              <button id="persona-reset-btn" class="btn btn-ghost" type="button">还原未保存改动</button>
+              <button id="persona-save-btn" class="btn btn-primary" type="button">保存人设</button>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- 记忆档案 -->
+      <section class="view" id="view-memory">
+        <div class="subtabs">
+          <button class="subtab active" data-memtab="users" type="button">好友画像与私聊日记</button>
+          <button class="subtab" data-memtab="groups" type="button">群聊画像与群日记</button>
+        </div>
+
+        <div id="memory-users-pane" class="split-pane">
+          <article class="card list-pane">
+            <div class="card-head">
+              <h3>用户列表</h3>
+              <span class="badge" id="mem-users-count">0 人</span>
+            </div>
+            <input id="mem-user-search" class="search-input" type="search" placeholder="搜索昵称或 QQ 号…">
+            <div id="mem-user-list" class="entity-list"></div>
+          </article>
+
+          <article class="card detail-pane">
+            <div id="mem-user-empty" class="empty-state">从左侧选择一位好友，查看或编辑她的长期画像与私聊日记</div>
+            <div id="mem-user-detail" class="hidden stack-md">
+              <div class="card-head">
+                <div>
+                  <h3 id="mem-user-title">-</h3>
+                  <p class="tiny muted" id="mem-user-sub">-</p>
+                </div>
+                <span class="badge" id="mem-profile-bytes">0 / 16000 B</span>
+              </div>
+              <div class="stack-sm">
+                <label class="field-label" for="mem-profile-editor">全局用户画像（可手动修正，保存立即生效）</label>
+                <textarea id="mem-profile-editor" class="code-area profile-area" spellcheck="false"></textarea>
+                <div class="card-foot">
+                  <span class="tiny muted">支持直接删改错误记忆，保留 Markdown 列表格式即可</span>
+                  <button id="mem-profile-save-btn" class="btn btn-primary btn-sm" type="button">保存画像</button>
+                </div>
+              </div>
+              <div class="stack-sm">
+                <div class="field-label">近期私聊日记（最新 10 天）</div>
+                <div id="mem-user-diaries" class="diary-list"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div id="memory-groups-pane" class="split-pane hidden">
+          <article class="card list-pane">
+            <div class="card-head">
+              <h3>群聊列表</h3>
+              <span class="badge" id="mem-groups-count">0 个群</span>
+            </div>
+            <input id="mem-group-search" class="search-input" type="search" placeholder="搜索群号…">
+            <div id="mem-group-list" class="entity-list"></div>
+          </article>
+
+          <article class="card detail-pane">
+            <div id="mem-group-empty" class="empty-state">从左侧选择一个群，查看群画像与近期群聊日记</div>
+            <div id="mem-group-detail" class="hidden stack-md">
+              <div class="card-head">
+                <div>
+                  <h3 id="mem-group-title">-</h3>
+                  <p class="tiny muted" id="mem-group-sub">-</p>
+                </div>
+              </div>
+              <div class="stack-sm">
+                <div class="field-label">群聊印象（GROUP.md）</div>
+                <ul id="mem-group-profile" class="bullet-list"></ul>
+              </div>
+              <div class="stack-sm">
+                <div class="field-label">近期群聊日记（最新 5 天）</div>
+                <div id="mem-group-diaries" class="diary-list"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 空间动态 -->
+      <section class="view" id="view-qzone">
+        <div class="stat-grid" id="qzone-stats"></div>
+        <article class="card">
+          <div class="card-head">
+            <h3>近期空间日更记录（最近 14 天）</h3>
+            <span class="badge" id="qzone-posts-count">0 条</span>
+          </div>
+          <div id="qzone-posts-list" class="timeline"></div>
+        </article>
+      </section>
+
+      <!-- 表情包库 -->
+      <section class="view" id="view-stickers">
+        <article class="card">
+          <div class="card-head">
+            <div class="row-gap">
+              <h3>已收藏表情包</h3>
+              <span class="badge" id="stickers-count">0 / 300</span>
+            </div>
+            <input id="sticker-search" class="search-input inline-search" type="search" placeholder="搜索描述、标签或来源…">
+          </div>
+          <div id="stickers-grid" class="sticker-grid"></div>
+        </article>
+      </section>
+
+      <!-- 定时提醒 -->
+      <section class="view" id="view-reminders">
+        <div class="two-col reminders-layout">
+          <article class="card">
+            <div class="card-head">
+              <h3>新建提醒</h3>
+              <span class="tiny muted">上海时间</span>
+            </div>
+            <form id="reminder-form" class="stack-sm">
+              <div class="form-row">
+                <label class="field-label" for="rem-scope">发送位置</label>
+                <select id="rem-scope">
+                  <option value="private">私聊</option>
+                  <option value="group">群聊</option>
+                </select>
+              </div>
+              <div class="form-row" id="rem-group-row">
+                <label class="field-label" for="rem-group-id">群号</label>
+                <input id="rem-group-id" type="text" placeholder="例如 123456789">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="rem-user-id">提醒对象 QQ 号</label>
+                <input id="rem-user-id" type="text" placeholder="例如 10001" required>
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="rem-due">提醒时间（支持 +30m / +1h30m / YYYY-MM-DD HH:MM）</label>
+                <input id="rem-due" type="text" placeholder="+30m 或 2026-12-19 09:00" required>
+                <div class="chip-row">
+                  <button class="chip" data-due="+15m" type="button">15分钟后</button>
+                  <button class="chip" data-due="+30m" type="button">半小时后</button>
+                  <button class="chip" data-due="+1h" type="button">1小时后</button>
+                  <button class="chip" data-due="+3h" type="button">3小时后</button>
+                  <button class="chip" data-due="+1d" type="button">明天此时</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="rem-text">提醒事项（最多 120 字）</label>
+                <input id="rem-text" type="text" maxlength="120" placeholder="例如 喝水 / 交作业 / 开会" required>
+              </div>
+              <button class="btn btn-primary" type="submit">添加提醒</button>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h3>待触发提醒</h3>
+              <span class="badge" id="reminders-count">0 条</span>
+            </div>
+            <div id="reminders-list" class="stack-sm"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 运行日志 -->
+      <section class="view" id="view-logs">
+        <article class="card">
+          <div class="card-head wrap">
+            <div class="row-gap">
+              <h3>运行日志</h3>
+              <span class="badge" id="logs-file">-</span>
+            </div>
+            <div class="row-gap wrap">
+              <div class="segmented" id="log-level-group">
+                <button class="seg active" data-level="all" type="button">全部</button>
+                <button class="seg" data-level="info" type="button">INFO</button>
+                <button class="seg" data-level="warn" type="button">WARN</button>
+                <button class="seg" data-level="error" type="button">ERROR</button>
+              </div>
+              <select id="log-lines-select" class="select-sm">
+                <option value="100">最近 100 行</option>
+                <option value="200" selected>最近 200 行</option>
+                <option value="500">最近 500 行</option>
+              </select>
+              <input id="log-filter" class="search-input inline-search" type="search" placeholder="筛选关键字…">
+              <label class="toggle">
+                <input id="log-auto-refresh" type="checkbox">
+                <span>5秒自动刷新</span>
+              </label>
+            </div>
+          </div>
+          <div id="log-viewer" class="log-viewer" aria-live="polite"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

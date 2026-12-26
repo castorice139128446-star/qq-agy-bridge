@@ -1,0 +1,20 @@
+config.json
+data/*
+!data/persona.example.md
+!data/self-refs/
+data/self-refs/*
+!data/self-refs/README.txt
+node_modules/
+**/__pycache__/
+*.pyc
+*.log
+*.tar.gz
+
+# Personal local launchers and server-specific files
+/*.bat
+deploy/linux/HANDOVER.md
+deploy/linux/grab-cloud-qr.ps1
+deploy/linux/open-cloud-webui.ps1
+deploy/linux/start-sim.ps1
+deploy/linux/open-webui.ps1
+deploy/linux/grab-qr.ps1
