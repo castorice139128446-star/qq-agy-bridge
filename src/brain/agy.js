@@ -608,27 +608,27 @@ export class AgyBrain {
     });
   }
 
-  async run(tierName, prompt, { chatKey, conversationId: resumeId, fullPrompt = prompt, allowEmpty = false, fallbackMedia } = {}) {
+  async run(tierName, prompt, { chatKey, conversationId: resumeId, fullPrompt = prompt, allowEmpty = false, fallbackMedia, priority = 0 } = {}) {
     if (!['chat', 'deep', 'summarizer'].includes(tierName)) throw new Error('无效模型档位');
     if (this.abort.signal.aborted) throw cancelled();
     const deadline = performance.now() + this.queueTimeoutMs;
-    if (!chatKey) return this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId ?? '', this.abort.signal, allowEmpty, deadline, fallbackMedia);
+    if (!chatKey) return this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId ?? '', this.abort.signal, allowEmpty, deadline, fallbackMedia, priority);
     let session = this.sessions.get(chatKey);
     if (!session) {
       session = { abort: new AbortController(), waiting: new Set() };
       this.sessions.set(chatKey, session);
     }
-    while (session.tail) await this.waitForSlot(session.abort.signal, deadline, session.waiting);
+    while (session.tail) await this.waitForSlot(session.abort.signal, deadline, session.waiting, priority);
     if (session.abort.signal.aborted) throw cancelled();
-    session.tail = this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, session.abort.signal, allowEmpty, deadline, fallbackMedia);
+    session.tail = this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, session.abort.signal, allowEmpty, deadline, fallbackMedia, priority);
     try { return await session.tail; } finally {
       session.tail = null;
-      if (session.waiting.size) session.waiting.values().next().value();
+      if (session.waiting.size) this.wakeHighest(session.waiting);
       else if (this.sessions.get(chatKey) === session) this.sessions.delete(chatKey);
     }
   }
 
-  async runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, signal, allowEmpty, deadline, fallbackMedia) {
+  async runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, signal, allowEmpty, deadline, fallbackMedia, priority = 0) {
     if (signal.aborted) throw cancelled();
     if (Date.now() - this.lastLogPruneAt > 86400000) {
       this.lastLogPruneAt = Date.now();
@@ -639,7 +639,7 @@ export class AgyBrain {
     const current = this.findWorker(chatKey);
     resumeId ??= current?.conversationId ?? '';
     const invoke = async (id) => {
-      const worker = await this.acquire(tierName, chatKey, id, signal, deadline);
+      const worker = await this.acquire(tierName, chatKey, id, signal, deadline, priority);
       try {
         if (signal.aborted) throw cancelled();
         const result = await worker.run(id ? prompt : fullPrompt, tier.timeoutMs, allowEmpty);
@@ -657,7 +657,7 @@ export class AgyBrain {
     if (signal.aborted) throw cancelled();
     const fallback = (reason) => {
       this.log.warn?.(`主模型 agy 切换备用模型 tier=${tierName} chat=${chatKey || '-'} 原因=${reason}`);
-      return this.fallback(fullPrompt, tier.timeoutMs, signal, allowEmpty, tierName, fallbackMedia);
+      return this.fallback(fullPrompt, tier.timeoutMs, signal, allowEmpty, tierName, fallbackMedia, priority);
     };
     const enabled = this.config.openaiFallback.enabled;
     const until = this.quotaCooldownUntil.get(tierName);
@@ -687,11 +687,20 @@ export class AgyBrain {
     return chatKey && [...this.workers].find((worker) => worker.chatKey === chatKey);
   }
 
-  notifySlots() {
-    for (const wake of this.waiters) wake();
+  wakeHighest(queue) {
+    let best = null;
+    for (const wake of queue) {
+      if (!best || (wake.priority ?? 0) > (best.priority ?? 0)) best = wake;
+    }
+    best?.();
   }
 
-  waitForSlot(signal, deadline, queue = this.waiters) {
+  notifySlots() {
+    const ordered = [...this.waiters].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    for (const wake of ordered) wake();
+  }
+
+  waitForSlot(signal, deadline, queue = this.waiters, priority = 0) {
     return new Promise((resolve, reject) => {
       const finish = (error) => {
         clearTimeout(timer);
@@ -701,6 +710,7 @@ export class AgyBrain {
         else resolve();
       };
       const wake = () => finish();
+      wake.priority = priority;
       const abort = () => finish(cancelled());
       const timer = setTimeout(() => finish(new AgyError('agy 排队超时', { cancelled: true })), deadline - performance.now());
       queue.add(wake);
@@ -709,13 +719,13 @@ export class AgyBrain {
     });
   }
 
-  async acquire(tierName, chatKey, resumeId, signal, deadline = performance.now() + this.queueTimeoutMs) {
+  async acquire(tierName, chatKey, resumeId, signal, deadline = performance.now() + this.queueTimeoutMs, priority = 0) {
     while (!signal.aborted && !this.abort.signal.aborted) {
       const current = this.findWorker(chatKey);
       if (current) {
         if (current.closing || current.tierName !== tierName || current.conversationId !== resumeId) {
           void current.close();
-          await this.waitForSlot(signal, deadline);
+          await this.waitForSlot(signal, deadline, this.waiters, priority);
         } else {
           clearTimeout(current.idleTimer);
           current.busy = true;
@@ -730,7 +740,7 @@ export class AgyBrain {
       } else {
         const oldestIdle = [...this.workers].find((worker) => !worker.busy && !worker.closing);
         if (oldestIdle) void oldestIdle.close();
-        await this.waitForSlot(signal, deadline);
+        await this.waitForSlot(signal, deadline, this.waiters, priority);
       }
     }
     throw cancelled();
@@ -758,15 +768,15 @@ export class AgyBrain {
     return closing ?? Promise.resolve();
   }
 
-  async fallback(prompt, timeout, signal, allowEmpty, tierName = 'chat', fallbackMedia) {
+  async fallback(prompt, timeout, signal, allowEmpty, tierName = 'chat', fallbackMedia, priority = 0) {
     const { baseUrl, apiKey, model } = this.config.openaiFallback;
     const url = new URL(baseUrl);
     url.pathname = `${url.pathname.replace(/\/$/u, '')}/chat/completions`;
     const deadline = performance.now() + this.queueTimeoutMs;
     const active = AbortSignal.any([signal, this.abort.signal]);
-    while (this.fallbackActive >= 2) await this.waitForSlot(active, deadline, this.fallbackWaiters);
+    while (this.fallbackActive >= 2) await this.waitForSlot(active, deadline, this.fallbackWaiters, priority);
     if (active.aborted) {
-      this.fallbackWaiters.values().next().value?.();
+      this.wakeHighest(this.fallbackWaiters);
       throw cancelled();
     }
     this.fallbackActive++;
@@ -820,7 +830,7 @@ export class AgyBrain {
       throw new AgyError('备用模型调用失败');
     } finally {
       this.fallbackActive--;
-      this.fallbackWaiters.values().next().value?.();
+      this.wakeHighest(this.fallbackWaiters);
     }
   }
 

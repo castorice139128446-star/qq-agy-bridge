@@ -308,3 +308,23 @@ test('主模型 agy 触发账号验证风控时识别原因、记录切换日志
   assert(bodies[0].messages[0].content.some((part) => part.type === 'image_url'));
   assert(warns.some((line) => /切换备用模型/.test(line) && /agy 账号触发风控需要验证/.test(line)));
 });
+
+test('模型队列按优先级唤醒：高优先级主人私聊排在普通群聊和后台任务前面', async (t) => {
+  const dir = temporaryHome(t);
+  const settings = makeConfig({ brain: { maxWorkers: 1, maxIdleWorkers: 0 } }).brain;
+  const order = [];
+  const brain = new AgyBrain(settings, dir, {
+    maxWorkers: 1,
+    maxIdleWorkers: 0,
+    launch: { bin: process.execPath },
+    log: { warn() {}, info() {} },
+  });
+  t.after(() => brain.stop());
+  const deadline = performance.now() + 5000;
+  const pLow = brain.waitForSlot(brain.abort.signal, deadline, brain.waiters, 0).then(() => order.push('low'));
+  const pMid = brain.waitForSlot(brain.abort.signal, deadline, brain.waiters, 1).then(() => order.push('mid'));
+  const pOwner = brain.waitForSlot(brain.abort.signal, deadline, brain.waiters, 3).then(() => order.push('owner'));
+  brain.notifySlots();
+  await Promise.all([pLow, pMid, pOwner]);
+  assert.deepEqual(order, ['owner', 'mid', 'low']);
+});

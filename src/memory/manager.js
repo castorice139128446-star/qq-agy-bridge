@@ -319,7 +319,7 @@ export class MemoryManager {
     const anchorTs = Math.max(...focusRows.map((row) => row.ts), ...rows.map((row) => row.ts), 0) || this.now();
     const crossRecentRows = crossChatMemory && triggerSpeakers.length
       ? this.store.recentCrossChat(chatKey, triggerSpeakers, [...excluded, ...recall.map((row) => row.id)], {
-        sinceTs: anchorTs - crossChatWindowMs, limit: 6, includePrivate: includePrivateCrossChat,
+        sinceTs: anchorTs - crossChatWindowMs, limit: 8, includePrivate: includePrivateCrossChat, ignoredBotIds: [...this.ignoredBots],
       }) : [];
     const { lines: crossChatDiary, evidence: crossDiaryEvidence } = this.crossChatDiaries(chatKey, scope, id, triggerSpeakers, includePrivateCrossChat);
     const folder = this.folder(chatKey);

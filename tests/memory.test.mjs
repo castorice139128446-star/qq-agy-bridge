@@ -602,3 +602,40 @@ test('跨会话近期对话与日记自动同步（含机器人自己答应的�
   assert(savedProfile.includes('以上全部完整保留不被截断。'));
   assert(ev.id > 0);
 });
+
+test('其他群友从群聊切到私聊时带入完整群上下文（含他人前文与机器人回复），潜水群友切私聊也能无缝衔接且不跨群泄露', (t) => {
+  const { store, manager } = setup(t, { crossChatMemory: true, freshTailCount: 4 });
+  const friendPriv = 'private:20002';
+  const lurkerPriv = 'private:20003';
+  const strangerPriv = 'private:20099';
+  const t0 = TS;
+
+  // 群 1234 中：20001 问 20002 买不买木筏求生 -> 20002 回退款了 -> 机器人吐槽 -> 20002 切私聊无缝接话（无回忆关键词也完整带入）
+  store.insert({ ...message(201, '@20002 买不买木筏求生', { chatKey: CHAT, senderId: '20001' }), ts: t0 });
+  store.insert({ ...message(202, '玩不明白光速退款了', { chatKey: CHAT, senderId: '20002' }), ts: t0 + 5000 });
+  store.insert({ ...message(203, '你叫溺水的鱼玩不明白木筏求生？', { chatKey: CHAT, senderId: '10000', isSelf: true }), replyTarget: '20002', ts: t0 + 10000 });
+  store.insert({ ...message(204, '你也太损了吧', { chatKey: friendPriv, senderId: '20002' }), ts: t0 + 30000 });
+  const friendCtx = manager.turnContext(friendPriv, [{ ...message(204, '你也太损了吧', { chatKey: friendPriv, senderId: '20002' }), ts: t0 + 30000 }]);
+  assert(friendCtx.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('买不买木筏求生')));
+  assert(friendCtx.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('光速退款了')));
+  assert(friendCtx.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('[我]') && line.includes('木筏求生')));
+
+  // 即使 45 分钟后带“刚才”触发 recall，也不会漏掉他人前文和机器人自己的回复
+  store.insert({ ...message(207, '刚才那个太损了', { chatKey: friendPriv, senderId: '20002' }), ts: t0 + 45 * 60000 });
+  const laterCtx = manager.turnContext(friendPriv, [{ ...message(207, '刚才那个太损了', { chatKey: friendPriv, senderId: '20002' }), ts: t0 + 45 * 60000 }]);
+  const combined = [...laterCtx.full.recall, ...(laterCtx.full.crossChatRecent ?? [])];
+  assert(combined.some((line) => line.includes('买不买木筏求生')));
+  assert(combined.some((line) => line.includes('光速退款了')));
+  assert(combined.some((line) => line.includes('[我]') && line.includes('木筏求生')));
+
+  // 20003 是同群成员（早先发过言），刚才 30 分钟内没说话只是潜水围观，切私聊问“笑死”也能接上群 1234 刚发生的事
+  store.insert({ ...message(190, '以前在群里冒泡过', { chatKey: CHAT, senderId: '20003' }), ts: t0 - 5 * 3600000 });
+  store.insert({ ...message(205, '笑死 刚才群里太乐了', { chatKey: lurkerPriv, senderId: '20003' }), ts: t0 + 60000 });
+  const lurkerCtx = manager.turnContext(lurkerPriv, [{ ...message(205, '笑死 刚才群里太乐了', { chatKey: lurkerPriv, senderId: '20003' }), ts: t0 + 60000 }]);
+  assert(lurkerCtx.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('木筏求生')));
+
+  // 20099 从未在群 1234 发过言，私聊绝不能看到群 1234 的内容
+  store.insert({ ...message(206, '你好', { chatKey: strangerPriv, senderId: '20099' }), ts: t0 + 70000 });
+  const strangerCtx = manager.turnContext(strangerPriv, [{ ...message(206, '你好', { chatKey: strangerPriv, senderId: '20099' }), ts: t0 + 70000 }]);
+  assert.equal(strangerCtx.full.crossChatRecent, undefined);
+});

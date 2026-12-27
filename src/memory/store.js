@@ -286,20 +286,63 @@ export class MemoryStore {
       .all(chatKey, JSON.stringify(senderIds), JSON.stringify(excluded), count);
   }
 
-  recentCrossChat(chatKey, senderIds, excluded, { sinceTs = 0, limit = 6, includePrivate = true } = {}) {
-    readChatKey(chatKey);
+  recentCrossChat(chatKey, senderIds, excluded, { sinceTs = 0, limit = 8, includePrivate = true, ignoredBotIds = [] } = {}) {
+    const { scope, id } = readChatKey(chatKey);
     if (!limit || !senderIds.length) return [];
     const sendersJson = JSON.stringify(senderIds);
+    const excludedSet = new Set(excluded);
     const excludedJson = JSON.stringify(excluded);
-    const humans = this.query(`SELECT * FROM messages
+    const ignoredJson = JSON.stringify(ignoredBotIds);
+    const anchors = this.query(`SELECT * FROM messages
       WHERE chat_key <> ? AND recalled = 0 AND is_self = 0 AND local_only = 0
         AND ts >= ? AND (? OR scope <> 'private')
         AND sender_id IN (SELECT value FROM json_each(?))
-        AND id NOT IN (SELECT value FROM json_each(?))
       ORDER BY ts DESC, id DESC LIMIT ?`)
-      .all(chatKey, sinceTs, Number(includePrivate), sendersJson, excludedJson, limit * 2);
-    const privateKeys = includePrivate ? senderIds.map((id) => `private:${id}`).filter((key) => key !== chatKey) : [];
-    const groupKeys = [...new Set(humans.filter((row) => row.scope === 'group').map((row) => row.chat_key))];
+      .all(chatKey, sinceTs, Number(includePrivate), sendersJson, limit * 2);
+    const humans = anchors.filter((row) => !excludedSet.has(row.id));
+    if (scope === 'private') {
+      const byId = new Map();
+      const targetGroups = [];
+      for (const row of anchors) {
+        if (row.scope === 'group' && !targetGroups.some((g) => g.chatKey === row.chat_key)) {
+          targetGroups.push({ chatKey: row.chat_key, anchorId: row.id, latestTs: row.ts });
+        }
+      }
+      if (!targetGroups.length) {
+        const shared = this.speakerGroups(id, 4);
+        const recentFloor = sinceTs + 90 * 60000;
+        if (shared.length) {
+          const latest = this.query(`SELECT chat_key, MAX(id) AS anchorId, MAX(ts) AS latestTs FROM messages
+            WHERE chat_key IN (SELECT value FROM json_each(?)) AND recalled = 0 AND local_only = 0
+              AND ts >= ? AND sender_id NOT IN (SELECT value FROM json_each(?))
+            GROUP BY chat_key ORDER BY latestTs DESC LIMIT 1`)
+            .get(JSON.stringify(shared), recentFloor, ignoredJson);
+          if (latest?.chat_key) targetGroups.push({ chatKey: latest.chat_key, anchorId: latest.anchorId, latestTs: latest.latestTs });
+        }
+      }
+      for (const group of targetGroups.slice(0, 2)) {
+        const before = this.query(`SELECT * FROM messages
+          WHERE chat_key = ? AND recalled = 0 AND local_only = 0 AND ts >= ?
+            AND sender_id NOT IN (SELECT value FROM json_each(?))
+            AND id < ? AND id NOT IN (SELECT value FROM json_each(?))
+          ORDER BY id DESC LIMIT 2`).all(group.chatKey, sinceTs, ignoredJson, group.anchorId, excludedJson);
+        const fromAnchor = this.query(`SELECT * FROM messages
+          WHERE chat_key = ? AND recalled = 0 AND local_only = 0 AND ts >= ?
+            AND sender_id NOT IN (SELECT value FROM json_each(?))
+            AND id >= ? AND id NOT IN (SELECT value FROM json_each(?))
+          ORDER BY id ASC LIMIT ?`).all(group.chatKey, sinceTs, ignoredJson, group.anchorId, excludedJson, limit);
+        const tail = this.query(`SELECT * FROM messages
+          WHERE chat_key = ? AND recalled = 0 AND local_only = 0 AND ts >= ?
+            AND sender_id NOT IN (SELECT value FROM json_each(?))
+            AND id NOT IN (SELECT value FROM json_each(?))
+          ORDER BY id DESC LIMIT ?`).all(group.chatKey, Math.max(sinceTs, group.latestTs - 120000), ignoredJson, excludedJson, limit);
+        for (const row of [...before, ...fromAnchor, ...tail]) byId.set(row.id, row);
+      }
+      for (const row of humans) byId.set(row.id, row);
+      return [...byId.values()].sort((a, b) => b.ts - a.ts || b.id - a.id).slice(0, limit).reverse();
+    }
+    const privateKeys = includePrivate ? senderIds.map((uid) => `private:${uid}`).filter((key) => key !== chatKey) : [];
+    const groupKeys = [...new Set(anchors.filter((row) => row.scope === 'group').map((row) => row.chat_key))];
     const selfRows = [];
     if (privateKeys.length) {
       selfRows.push(...this.query(`SELECT * FROM messages
@@ -316,7 +359,7 @@ export class MemoryStore {
         .all(JSON.stringify(groupKeys), sinceTs, excludedJson, limit * 3);
       const senderSet = new Set(senderIds);
       const humanByChat = new Map();
-      for (const row of humans) {
+      for (const row of anchors) {
         if (row.scope !== 'group') continue;
         const list = humanByChat.get(row.chat_key) ?? [];
         list.push(row);
