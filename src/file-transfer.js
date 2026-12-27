@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { safeFileName } from './directives.js';
@@ -118,6 +118,19 @@ export class FileTransfer {
   enqueue(chatKey, spec, { signal, deliver } = {}) {
     if (!this.settings.enabled || this.controller.signal.aborted || signal?.aborted || !webUrl(spec?.url)
         || (this.running && this.jobs.length >= this.settings.maxQueued)) return null;
+    return this.queueJob(chatKey, { kind: 'download', spec, signal, deliver });
+  }
+
+  enqueueText(chatKey, spec, { signal, deliver } = {}) {
+    if (!this.settings.enabled || this.controller.signal.aborted || signal?.aborted
+        || typeof spec?.name !== 'string' || !safeFileName(spec.name)
+        || typeof spec?.content !== 'string' || !spec.content.trim()
+        || Buffer.byteLength(spec.content, 'utf8') > Math.min(512 * 1024, this.settings.maxFileBytes, this.settings.maxDiskBytes)
+        || (this.running && this.jobs.length >= this.settings.maxQueued)) return null;
+    return this.queueJob(chatKey, { kind: 'text', spec: { name: safeFileName(spec.name), content: spec.content }, signal, deliver });
+  }
+
+  queueJob(chatKey, { kind, spec, signal, deliver }) {
     const now = this.now();
     for (const [key, times] of this.hourly) {
       const recent = times.filter((ts) => now - ts < hour);
@@ -128,7 +141,7 @@ export class FileTransfer {
     if (times.length >= this.settings.maxPerHourPerChat) return null;
     this.hourly.set(chatKey, [...times, now]);
     const { promise, resolve: settle } = Promise.withResolvers();
-    const job = { spec, signal, deliver, settle };
+    const job = { kind, spec, signal, deliver, settle };
     job.cancel = () => {
       const index = this.jobs.indexOf(job);
       if (index !== -1) this.jobs.splice(index, 1);
@@ -157,7 +170,7 @@ export class FileTransfer {
     const started = performance.now();
     let file;
     try {
-      file = await this.download(job.spec, signal);
+      file = job.kind === 'text' ? this.writeTextFile(job.spec) : await this.download(job.spec, signal);
       signal.throwIfAborted();
       const mode = job.deliver ? await job.deliver(file, signal) : 'download';
       if (mode === 'uncertain') throw new TransferError('uncertain');
@@ -177,6 +190,40 @@ export class FileTransfer {
       return { ok: false, reason };
     } finally {
       if (file) this.protected.delete(file.path);
+    }
+  }
+
+  writeTextFile(spec) {
+    const root = this.directory();
+    const data = Buffer.from(spec.content, 'utf8');
+    const limit = Math.min(512 * 1024, this.settings.maxFileBytes, this.settings.maxDiskBytes);
+    if (!data.length || data.length > limit) throw new TransferError('too_large');
+    const available = this.prune(root, data.length);
+    if (data.length > available) throw new TransferError('storage');
+    const now = this.now();
+    const folder = join(root, dayFormat.format(now));
+    mkdirSync(folder, { recursive: true });
+    if (realpathSync(folder) !== folder) throw new TransferError('storage');
+    const name = safeFileName(spec.name) || 'file.txt';
+    const path = join(folder, `${now}-${randomUUID()}-${name}`);
+    const partial = path + '.part';
+    this.protected.add(partial);
+    try {
+      writeFileSync(partial, data, { flag: 'wx', flush: true });
+      renameSync(partial, path);
+      this.protected.add(path);
+      this.prune(root);
+      return { path, name, size: data.length, exists: () => {
+        try { return this.protected.has(path) && realpathSync(path) === path && lstatSync(path).isFile(); }
+        catch { return false; }
+      } };
+    } catch (error) {
+      if (this.protected.delete(path)) try { unlinkSync(path); } catch { /* cleanup retries at the next sweep */ }
+      throw error;
+    } finally {
+      this.protected.delete(partial);
+      try { unlinkSync(partial); } catch { /* renamed or already absent */ }
+      try { rmdirSync(folder); } catch { /* other downloads may remain */ }
     }
   }
 

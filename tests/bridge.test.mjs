@@ -3735,3 +3735,46 @@ test('文件按需阅读：巡视绝不下载，主动问文件回溯并读取�
   assert.equal(savedRow.content, '[文件: 说明书.md]');
   assert(!savedRow.content.includes('这是正文行内容'));
 });
+
+test('长 HTML 回复不再在 500 字处截断并走合并转发完整发出，支持 SEND_TEXT_FILE 直接发文件', async (t) => {
+  const longHtml = '拿去保存成html\n<!DOCTYPE html><html><body>' + '<svg>' + '<circle cx="10" cy="10" r="5"/>'.repeat(30) + '</svg></body></html>';
+  assert(longHtml.length > 900);
+  assert.equal(replyBubbles(longHtml)[0], longHtml);
+
+  const uploads = [];
+  const forwards = [];
+  let turn = 0;
+  const { bridge, mock } = await interactionBridge(t, {
+    settings: { trigger: { cooldownMs: 0, burstDebounceMs: 0, followUpWindowMs: 0 } },
+    actions: {
+      '/send_private_forward_msg'(params) {
+        forwards.push(params);
+        return { message_id: 9800 + forwards.length };
+      },
+      '/upload_private_file'(params) {
+        uploads.push(params);
+        return { message_id: 9810 + uploads.length };
+      },
+    },
+    async run() {
+      turn++;
+      if (turn === 1) return { text: longHtml, conversationId: 'html-long' };
+      return {
+        text: '直接发你文件啦\n[[SEND_TEXT_FILE: pelican.html]]\n```html\n<!DOCTYPE html><html><body>Pelican</body></html>\n```\n[[/SEND_TEXT_FILE]]',
+        conversationId: 'html-long',
+      };
+    },
+  });
+  // 1) 长 HTML 完整走合并转发，不被 500 字截断
+  mock.emit(offlineMessage(9801, 12345, '用html画个鹈鹕', 0));
+  await until(() => forwards.length === 1, '长 HTML 合并转发发出');
+  const combined = forwards[0].messages.map((node) => node.data.content.map((seg) => seg.data.text).join('')).join('');
+  assert.equal(combined, longHtml);
+
+  // 2) 直接生成并上传 .html 文件，正文不包含代码指令块
+  mock.emit(offlineMessage(9802, 12345, '直接发我个html文件', 5));
+  await until(() => uploads.length === 1 && bridge.health().fileTransfer.ok === 1, '直接发 HTML 文件');
+  assert.equal(uploads[0].name, 'pelican.html');
+  assert.match(uploads[0].file, /^file:\/\/\/.*pelican\.html$/u);
+  assert(mock.sends.some((s) => s.data?.message?.[0]?.data?.text === '直接发你文件啦'));
+});

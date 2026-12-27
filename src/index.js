@@ -12,7 +12,7 @@ import { RepeatTracker } from './repeat-chain.js';
 import { ChatLessons } from './chat-lessons.js';
 import { RecentImages } from './recent-images.js';
 import { parseLearningDirectives, parseSearchPageDirective, parseSearchArtistDirective, parseResendDirective } from './directives.js';
-import { outsideCode, hasFollowRepeatDirective, parseReactDirective, hasNoReplyDirective, parseFileDirective, parseImageDirective, parseImageSearchDirective, parseOriginalImageDirective, parseQqActionDirectives, parseReminderDirectives } from './directives.js';
+import { outsideCode, stripReplyDirectives, hasFollowRepeatDirective, parseReactDirective, hasNoReplyDirective, parseFileDirective, parseTextFileDirective, parseImageDirective, parseImageSearchDirective, parseOriginalImageDirective, parseQqActionDirectives, parseReminderDirectives } from './directives.js';
 import { ReminderManager, shanghaiMinute } from './reminders.js';
 import { ownerCommand, ownerReply, isOwnerReport, isAgyOpsReport, isAgyOpsText, requestAgyOps } from './owner-commands.js';
 import { createWebUi } from './webui-api.js';
@@ -500,7 +500,7 @@ export function createBridge(config, {
       canSend: () => actionConnection() && Boolean(verifiedAccount && verifiedAccount === selfId) && sourcesIntact() && canSend() };
     const persona = personaAt(dataDir);
     const resumeId = session.persona_hash === persona.hash && memory.canResume(session) ? session.conversation_id : '';
-    const context = memory.turnContext(chatKey, rows, resumeId ? session : undefined, selfId, preceding);
+    const context = memory.turnContext(chatKey, rows, resumeId ? session : undefined, selfId, preceding, { includePrivateCrossChat: !proactiveOnly });
     if (Object.keys(enriched.body).length) {
       context.full.media = enriched.body;
       if (context.delta) context.delta.media = enriched.body;
@@ -550,7 +550,10 @@ export function createBridge(config, {
     }
     if (stickerInstructions.length) stickerInstructions.push('把 [[SEND_STICKER: <id>]] 单独写在正文前就先发表情再发文字，例如先发表情再接一个斩。正文不提指令格式。');
     const stickerHint = stickerInstructions.join('');
-    const originHint = config.memory.crossChatMemory ? '按召回条目的来源区分私聊与具体群。' : '';
+    const originHint = config.memory.crossChatMemory
+      ? '按召回条目的来源区分私聊与具体群。crossChatRecent 和 crossChatDiary 是当前发言人近期在其他会话刚和你聊过的内容与备忘（含你自己刚答应过的话），用于保持跨会话记忆连贯。'
+        + (groupTurn ? '在群聊中顺着约定自然接话即可，不要把私聊里的私人隐私或敏感信息主动抖落给无关群友。' : '')
+      : '';
     const scene = groupTurn ? `群聊（群号 ${chat.groupId}）` : `私聊（对方 QQ ${chat.peerId}）`;
     const replyStyle = groupTurn ? '群聊默认用自然短句合并成一条消息回完，不要拆成多条气泡。' : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。不要把私聊当成群聊。';
     const catchupHint = rows.some((message) => message.offlineCatchup)
@@ -612,7 +615,7 @@ export function createBridge(config, {
     const proactiveHint = proactiveOnly
       ? `你正在群里潜水看大家刚刚这几分钟的聊天（见 focus），没人 @ 你。先看真人原话，别被机器人同伴带偏。只有真的有自然接话点、能顺嘴接上当下这个话题时才开口；如果只是零碎的「？」、单字刷屏、纯指令、或没什么好接的，直接输出单独一行 [[NO_REPLY]] 继续潜水，宁缺毋滥。要开口就顺着 focus 里刚刚的真人或机器人同伴话题自然说 1 句大白话短话（通常 4～20 字，句式自然变化，别总凑“前半句 空格 后半句”的工整段子点评）；不要主动去回更早之前早就聊完冷掉的旧消息或旧图，但结合印象调侃群友平时的口头禅、习惯或立过的Flag，以及顺着大家此刻重提的往事往下接都没问题。克制表情包：多数时候只发纯文字即可，偶尔特别贴气氛时可以只发 1 张已收藏表情不配字，不要养成每说话必跟一张表情包的固定套路。发之前在心里默检一遍：换作真熟人在群里潜水，这句会不会显得像端着架子点评、强行接梗、或和自己最近几句套路雷同？如果觉得别扭就改成更随口的短句，或干脆 [[NO_REPLY]] 不发。这一轮只有短句和已收藏表情可用。` : '';
     const fileHint = !allowTasks ? '' : config.fileTransfer.enabled
-      ? '本轮 focus 或 preceding 中有人明确请你找可下载的资源、下载或代发文件时，用 search_web 查真实公开的文件直链，或用对方给出的公开直链。可单独一行写 [[DOWNLOAD_FILE: https://... | name=文件名]] 交由后台下载并发送，每轮最多一个，也可只输出该行。可省略 name。对方只要网址时直接贴链接。下载目录会自动清理。需要登录、验证码或找不到直链时，给真实网页链接或自然说明办不到。不要猜链接或在正文提指令格式。'
+      ? '本轮 focus 或 preceding 中有人明确请你找可下载的资源、下载或代发文件时，用 search_web 查真实公开的文件直链，或用对方给出的公开直链。可单独一行写 [[DOWNLOAD_FILE: https://... | name=文件名]] 交由后台下载并发送，每轮最多一个，也可只输出该行。可省略 name。对方只要网址时直接贴链接。对方明确要求把你现写的代码、HTML 网页、笔记或纯文本直接发成文件时，可用独立块写 [[SEND_TEXT_FILE: 文件名.html]]，换行后写完整文件内容，最后单独一行写 [[/SEND_TEXT_FILE]]（仅支持 html/svg/txt/md/py/js/json/csv 等纯文本或代码后缀，每轮最多一个，正文不用重复贴代码）。下载目录会自动清理。需要登录、验证码或找不到直链时，给真实网页链接或自然说明办不到。不要猜链接或在正文提指令格式。'
       : '本轮文件传输已关闭，可以给对方真实的公开网页链接。';
     const searchEnabled = config.imageSearch.enabled && allowTasks;
     let quotedOrigin = null;
@@ -738,10 +741,11 @@ export function createBridge(config, {
     const targetOriginalMid = originalReq ? (originalReq.msgId || quotedOrigin?.msgId || '') : '';
     const resolvedOrigin = targetOriginalMid ? imageSearcher.lookup(chatKey, targetOriginalMid) : null;
     const searchRequest = target || resolvedOrigin || imageSearchReq;
-    const resource = allowTasks && config.fileTransfer.enabled && parseFileDirective(cleaned);
+    const textFile = allowTasks && singleHuman && config.fileTransfer.enabled && !hasNoReplyDirective(cleaned) && parseTextFileDirective(cleaned);
+    const resource = !textFile && allowTasks && config.fileTransfer.enabled && parseFileDirective(cleaned);
     let sticker = reply.sendId && (candidates.find(({ id }) => id === reply.sendId) ?? stickers?.getById(reply.sendId));
     const isOwnerPrivate = !groupTurn && gate.isOwner(chat.peerId);
-    const codeBlock = cleaned.includes('```');
+    const codeBlock = stripReplyDirectives(cleaned).includes('```');
     const rawBubbles = replyBubbles(cleaned).filter((bubble) => !drawingStatus.test(bubble) && !drawingWait.test(bubble));
     const sanitized = codeBlock ? rawBubbles : rawBubbles.map((text) => sanitizeUpstreamRefusal(text, { isOwnerPrivate, allowSilent }));
     const refusedSilently = sanitized.includes('');
@@ -763,7 +767,7 @@ export function createBridge(config, {
       bubbles = ['这条提醒没能处理，请再确认一下时间和事项吧'];
     }
     const sendCollected = canCollect && reply.collections.some((item) => item.handle === reply.sendId);
-    const silent = allowSilent && (refusedSilently || hasNoReplyDirective(cleaned) || (!bubbles.length && !learning && !resend && !sticker && !sendCollected && !drawing && !searchRequest && !resource && !hasAction && !targetMid && !hasPlan));
+    const silent = allowSilent && (refusedSilently || hasNoReplyDirective(cleaned) || (!bubbles.length && !learning && !resend && !sticker && !sendCollected && !drawing && !searchRequest && !resource && !textFile && !hasAction && !targetMid && !hasPlan));
     log.info?.(`模型轮次 ${chatKey} ${tier} ${silent ? '静默 NO_REPLY' : '成功'} 耗时=${elapsed}ms`);
     const guard = () => {
       if (!ready() || !canReply() || proactiveSignal?.aborted) return false;
@@ -865,7 +869,7 @@ export function createBridge(config, {
     }
     let sendError;
     try {
-      if (!resend && !bubbles.length && !sticker && !drawing && !searchRequest && !resource && !hasAction && !targetMid && !(canCollect && reply.collections.length)) log.warn(`模型未返回可发送的文本 ${chatKey}`);
+      if (!resend && !bubbles.length && !sticker && !drawing && !searchRequest && !resource && !textFile && !hasAction && !targetMid && !(canCollect && reply.collections.length)) log.warn(`模型未返回可发送的文本 ${chatKey}`);
       if (reply.sendBeforeText) noteReply(await sendSticker());
       const joined = bubbles.join('\n');
       const { enabled, groupMinChars, privateMinChars, minLines } = config.longForward;
@@ -947,26 +951,31 @@ export function createBridge(config, {
           } finally { await image?.release(); }
         }).catch(() => { if (!stopping) log.warn('绘图消息发送失败'); });
         retainForDrawing(deliver);
-      } else if (!bubbles.length && !sticker && !resource && guard()) {
+      } else if (!bubbles.length && !sticker && !resource && !textFile && guard()) {
         noteReply(await sender.send(chatKey, '这会儿排队画图人太多啦 稍后再找我画吧', guard, replyTarget));
       }
     }
-    if (resource && guard()) {
+    if ((textFile || resource) && guard()) {
       const { uploadTimeoutMs: timeoutMs, flashThresholdBytes, maxFileBytes, maxDiskBytes } = config.fileTransfer;
-      const job = fileTransfer.enqueue(chatKey, resource, { deliver: async (file, signal) => {
+      const deliverFile = async (file, signal) => {
         if (signal.aborted || !await waitForDeliveryConnection(canDeliver)) return 'cancelled';
         const mode = await sender.sendFile(chatKey, file, canSend, { timeoutMs, flashThresholdBytes, signal, replyTarget,
           waitForConnection: () => waitForDeliveryConnection(canDeliver) });
         noteReply(mode === 'normal' || mode === 'flash');
         return mode;
-      } });
+      };
+      const job = textFile
+        ? fileTransfer.enqueueText(chatKey, textFile, { deliver: deliverFile })
+        : fileTransfer.enqueue(chatKey, resource, { deliver: deliverFile });
       if (job) {
         const tracked = job.then(async ({ ok, reason }) => {
           if (ok || reason === 'uncertain' || reason === 'cancelled' || !await waitForDeliveryConnection(canDeliver)) return;
           const sizeMiB = Math.min(maxFileBytes, maxDiskBytes) / 1048576;
-          const feedback = reason === 'webpage' ? '这个是网页，直接点进去看看吧 ' + resource.url
-            : reason === 'too_large' ? `这个文件超过 ${Math.round(sizeMiB * 10) / 10} MiB 啦，我这边下不动`
-              : reason === 'upload' ? '下好了，但这次没传过去' : '这个文件没下下来，晚点再试试吧';
+          const feedback = textFile
+            ? (reason === 'too_large' ? '这份文件太大了，拆成两份发吧' : '文件生成好了，但这次没传过去')
+            : reason === 'webpage' ? '这个是网页，直接点进去看看吧 ' + resource.url
+              : reason === 'too_large' ? `这个文件超过 ${Math.round(sizeMiB * 10) / 10} MiB 啦，我这边下不动`
+                : reason === 'upload' ? '下好了，但这次没传过去' : '这个文件没下下来，晚点再试试吧';
           noteReply(await sender.send(chatKey, feedback, canSend, replyTarget));
         }).catch(() => { if (!stopping) log.warn('文件传输反馈发送失败'); }).finally(() => fileTasks.delete(tracked));
         fileTasks.add(tracked);

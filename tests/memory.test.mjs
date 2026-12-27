@@ -549,3 +549,56 @@ test('摘要失败后静默会话到期自动重试，仅推进一次游标', as
   assert.equal(store.session(CHAT).summary_cursor, 1);
   assert.equal(manager.summaryTimers.size, 0);
 });
+
+test('跨会话近期对话与日记自动同步（含机器人自己答应的话及续聊增量），巡视不泄露私聊且画像不早截断', async (t) => {
+  const { root, store, manager } = setup(t, { crossChatMemory: true, freshTailCount: 4, maxUserProfileBytes: 1200 });
+  const priv = 'private:10001';
+  const otherGroup = 'group:9999';
+  const t0 = TS;
+
+  // 1) 在群里聊了 67，紧接着切私聊问“为什么不和我玩梗”（不含回忆关键词）-> crossChatRecent 带入群里问答
+  store.insert({ ...message(10, '@你 676767', { chatKey: CHAT, senderId: '10001' }), ts: t0 });
+  store.insert({ ...message(11, '大半夜又刷67', { chatKey: CHAT, senderId: '10000', isSelf: true }), replyTarget: '10001', ts: t0 + 2000 });
+  store.insert({ ...message(12, '为什么不和我玩梗', { chatKey: priv, senderId: '10001' }), ts: t0 + 15000 });
+  const privTurn = manager.turnContext(priv, [{ ...message(12, '为什么不和我玩梗', { chatKey: priv, senderId: '10001' }), ts: t0 + 15000 }]);
+  assert(privTurn.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('676767')));
+  assert(privTurn.full.crossChatRecent.some((line) => line.includes('[群 1234]') && line.includes('[我]') && line.includes('大半夜又刷67')));
+
+  // 2) 私聊里机器人答应“下次在群里陪你67”，1 秒后切回群里续聊（delta 模式）-> delta.crossChatRecent 带入私聊约定且不重复
+  const baseGroupSession = manager.turnContext(CHAT, [{ ...message(10, '@你 676767', { chatKey: CHAT, senderId: '10001' }), ts: t0 }]);
+  store.saveTurn(CHAT, 'group-conv', 0, { lastSeenMsgId: baseGroupSession.lastSeenMsgId, personaHash: 'p', memory: baseGroupSession.fullMemory });
+  const promiseRow = store.insert({ ...message(13, '我的锅 下次你在群里刷我就陪你一起67', { chatKey: priv, senderId: '10000', isSelf: true }), ts: t0 + 30000 });
+  store.insert({ ...message(14, '67', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 31000 });
+  const groupDelta = manager.turnContext(CHAT, [{ ...message(14, '67', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 31000 }], store.session(CHAT));
+  assert(groupDelta.delta.crossChatRecent.some((line) => line.includes('[私聊]') && line.includes('[我]') && line.includes('陪你一起67')));
+  store.saveTurn(CHAT, 'group-conv', 0, { lastSeenMsgId: groupDelta.lastSeenMsgId, personaHash: 'p', memory: groupDelta.deltaMemory });
+  const groupDeltaAgain = manager.turnContext(CHAT, [{ ...message(14, '67', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 32000 }], store.session(CHAT));
+  assert.equal(groupDeltaAgain.delta.crossChatRecent, undefined);
+
+  // 3) 巡视模式 includePrivateCrossChat=false 不带入私聊记录和私聊日记
+  const privDiaryRow = store.insert({ ...message(15, '私聊小秘密', { chatKey: priv, senderId: '10001' }), ts: t0 + 35000 });
+  atomicWrite(join(root, 'memory', 'private', '10001', '2026-12-07.md'), `# 2026-12-07\n- 私聊备忘内容 <!-- qq-memory:${privDiaryRow.id}:a1b2c3 -->\n`);
+  atomicWrite(join(root, 'memory', 'groups', '1234', '2026-12-07.md'), `# 2026-12-07\n- 群1234今日备忘\n`);
+  atomicWrite(join(root, 'memory', 'groups', '9999', '2026-12-07.md'), `# 2026-12-07\n- 未加入群9999秘密\n`);
+  const proactive = manager.turnContext(CHAT, [{ ...message(14, '67', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 36000 }], undefined, '10000', [], { includePrivateCrossChat: false });
+  assert.equal(proactive.full.crossChatRecent, undefined);
+  assert.equal(proactive.full.crossChatDiary, undefined);
+
+  // 4) 私聊只看自己发言过的群日记，不看无关群 9999；群里显式对话能看到该发言人的私聊日记，撤回跨聊证据使续聊失效
+  const privWithDiary = manager.turnContext(priv, [{ ...message(15, '私聊小秘密', { chatKey: priv, senderId: '10001' }), ts: t0 + 36000 }]);
+  assert(privWithDiary.full.crossChatDiary.some((line) => line.includes('[群 1234 记忆]') && line.includes('群1234今日备忘')));
+  assert(!privWithDiary.full.crossChatDiary.some((line) => line.includes('9999')));
+  const groupWithPrivDiary = manager.turnContext(CHAT, [{ ...message(14, '67', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 36000 }]);
+  assert(groupWithPrivDiary.full.crossChatDiary.some((line) => line.includes('[私聊记忆]') && line.includes('私聊备忘内容')));
+  assert.equal(store.recall(priv, '13'), true);
+  assert.equal(manager.canResume(store.session(CHAT)), false);
+  assert(promiseRow.id > 0 && otherGroup === 'group:9999');
+
+  // 5) 单条用户画像超 260 字节（~110 汉字，~330 字节）不再在 260 字节处腰斩
+  const longPref = '表达行时说彳亍，表达对时说又寸，想说这人魔了时直接说魔，当别人说了显而易见的事情时回复我去不早说，遇到67时用英文接梗回Six seven，以上全部完整保留不被截断。';
+  const ev = store.insert({ ...message(16, longPref, { chatKey: priv, senderId: '10001' }), ts: t0 + 40000 });
+  manager.writeMemory(priv, { journal: [], group: [], users: { '10001': [{ key: '聊天偏好', value: longPref, evidence: ['16'] }] } }, [store.byMid(priv, '16')], ['10001']);
+  const savedProfile = readFileSync(join(root, 'memory', 'users', '10001.md'), 'utf8');
+  assert(savedProfile.includes('以上全部完整保留不被截断。'));
+  assert(ev.id > 0);
+});

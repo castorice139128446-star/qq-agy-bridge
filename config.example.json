@@ -36,7 +36,7 @@
   },
   "memory": {
     "_comment": "crossChatMemory 开启时，群聊和私聊共享用户画像与历史召回。群记忆、日记和近期消息仍按会话存放。",
-    "freshTailCount": 18, "summaryEveryMessages": 50, "privateSummaryEveryMessages": 12, "groupSummaryMinIntervalMs": 600000, "rotateAfterTurns": 20, "recallTopK": 3, "maxGroupProfileBytes": 1800, "maxUserProfileBytes": 700,
+    "freshTailCount": 18, "summaryEveryMessages": 50, "privateSummaryEveryMessages": 12, "groupSummaryMinIntervalMs": 600000, "rotateAfterTurns": 20, "recallTopK": 5, "maxGroupProfileBytes": 1800, "maxUserProfileBytes": 1200,
     "crossChatMemory": true
   },
   "brain": {

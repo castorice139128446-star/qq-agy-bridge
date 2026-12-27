@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { makeConfig } from '../src/config.js';
-import { parseFileDirective, safeFileName, stripReplyDirectives } from '../src/directives.js';
+import { parseFileDirective, parseTextFileDirective, safeFileName, stripReplyDirectives } from '../src/directives.js';
 import { downloadName, FileTransfer } from '../src/file-transfer.js';
 import { SendQueue } from '../src/onebot.js';
 
@@ -259,4 +259,42 @@ test('SnowLuma 闪传两步契约和标准上传回执，任何阶段超时不�
       assert.equal(sent[0].msgId, '-7');
     }
   }
+});
+
+test('SEND_TEXT_FILE 解析与清洗：支持 HTML/代码自动解栅栏、拒绝危险后缀、代码块示例保留并可入队发文件', async (t) => {
+  const htmlReply = '拿去直接打开\n[[SEND_TEXT_FILE: pelican.html]]\n```html\n<!DOCTYPE html><html><body>hi</body></html>\n```\n[[/SEND_TEXT_FILE]]';
+  assert.deepEqual(parseTextFileDirective(htmlReply), {
+    name: 'pelican.html',
+    content: '<!DOCTYPE html><html><body>hi</body></html>',
+  });
+  assert.equal(stripReplyDirectives(htmlReply).trim(), '拿去直接打开');
+
+  const noExt = '[[SEND_TEXT_FILE: notes]]\nhello world\n[[/SEND_TEXT_FILE]]';
+  assert.deepEqual(parseTextFileDirective(noExt), { name: 'notes.txt', content: 'hello world' });
+
+  for (const bad of [
+    '[[SEND_TEXT_FILE: evil.exe]]\nMZ\n[[/SEND_TEXT_FILE]]',
+    '[[SEND_TEXT_FILE: run.bat]]\necho hi\n[[/SEND_TEXT_FILE]]',
+    '[[SEND_TEXT_FILE: run.ps1]]\nWrite-Host hi\n[[/SEND_TEXT_FILE]]',
+    '[[SEND_TEXT_FILE: unclosed.html]]\n<html></html>',
+    '```\n[[SEND_TEXT_FILE: example.txt]]\ndemo\n[[/SEND_TEXT_FILE]]\n```',
+  ]) {
+    assert.equal(parseTextFileDirective(bad), null);
+  }
+  assert.equal(stripReplyDirectives('前面\n[[SEND_TEXT_FILE: unclosed.html]]\n<html></html>').trim(), '前面');
+  assert.match(stripReplyDirectives('```\n[[SEND_TEXT_FILE: example.txt]]\ndemo\n[[/SEND_TEXT_FILE]]\n```'), /SEND_TEXT_FILE/u);
+
+  const root = mkdtempSync(join(tmpdir(), 'qq-text-file-'));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const transfer = new FileTransfer(makeConfig().fileTransfer, root, { log: quiet, now: () => instant });
+  let delivered;
+  const result = await transfer.enqueueText('private:123', { name: 'pelican.html', content: '<html>ok</html>' }, {
+    async deliver(file) {
+      delivered = { name: file.name, size: file.size, body: readFileSync(file.path, 'utf8'), exists: file.exists() };
+      return 'normal';
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(delivered, { name: 'pelican.html', size: 15, body: '<html>ok</html>', exists: true });
+  await transfer.stop();
 });

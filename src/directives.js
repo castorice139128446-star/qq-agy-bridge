@@ -1,4 +1,48 @@
+import { extname } from 'node:path';
 import { webUrl } from './media-download.js';
+
+const safeTextFileExts = new Set([
+  '.txt', '.md', '.html', '.htm', '.svg', '.css', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
+  '.json', '.csv', '.xml', '.yaml', '.yml', '.py', '.java', '.c', '.cpp', '.h', '.go', '.rs', '.sql', '.ini', '.toml', '.log',
+]);
+const maxTextFileBytes = 512 * 1024;
+
+// Split text into top-level segments, recognizing [[SEND_TEXT_FILE: name]] ... [[/SEND_TEXT_FILE]]
+// only when not already inside an outer markdown code fence.
+function scanTextFileBlocks(text) {
+  const lines = text.split(/\r?\n/u);
+  const out = [];
+  const blocks = [];
+  let fence = null;
+  let block = null;
+  for (const line of lines) {
+    if (block) {
+      if (/^\s*\[\[\/SEND_TEXT_FILE\]\]\s*$/iu.test(line)) {
+        blocks.push({ rawName: block.rawName, body: block.lines.join('\n'), closed: true });
+        block = null;
+      } else block.lines.push(line);
+      continue;
+    }
+    const fenceMatch = /^(\s*)(`{3,}|~{3,})/u.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[2];
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length && !line.slice(fenceMatch[0].length).trim()) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (!fence) {
+      const open = /^\s*\[\[SEND_TEXT_FILE:\s*([^\[\]\r\n]+?)\s*\]\]\s*$/iu.exec(line);
+      if (open) {
+        block = { rawName: open[1].trim(), lines: [] };
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  if (block) blocks.push({ rawName: block.rawName, body: block.lines.join('\n'), closed: false });
+  return { stripped: out.join('\n'), blocks };
+}
 
 // Keep literal examples out of every action parser, including multiline inline spans.
 function mapCode(text, replace) {
@@ -32,10 +76,11 @@ export function outsideCode(text) {
 // when an unclosed block has no matching delimiter.
 export function stripReplyDirectives(text, { stripQqLines = true } = {}) {
   if (typeof text !== 'string') return '';
+  const withoutFiles = scanTextFileBlocks(text).stripped;
   const examples = [];
   let marker = '\uFFFC';
-  while (text.includes(marker)) marker += marker;
-  const masked = mapCode(text, (code) => marker + (examples.push(code) - 1) + marker);
+  while (withoutFiles.includes(marker)) marker += marker;
+  const masked = mapCode(withoutFiles, (code) => marker + (examples.push(code) - 1) + marker);
   const clean = stripControls(masked, stripQqLines);
   return examples.length ? clean.replace(new RegExp(marker + '(\\d+)' + marker, 'gu'), (_, i) => examples[i]) : clean;
 }
@@ -164,6 +209,27 @@ export function parseFileDirective(text) {
     const match = /^\s*\[\[DOWNLOAD_FILE:\s*(https?:\/\/[^\s|]+?)(?:\s*\|\s*name\s*=\s*(.*?))?\s*\]\]\s*$/iu.exec(line);
     const url = match && webUrl(match[1]);
     if (url && url.href.length <= 4096) return { url: url.href, name: safeFileName(match[2]) };
+  }
+  return null;
+}
+
+export function parseTextFileDirective(text) {
+  if (typeof text !== 'string') return null;
+  for (const block of scanTextFileBlocks(text).blocks) {
+    if (!block.closed) continue;
+    let name = safeFileName(block.rawName);
+    if (!name) continue;
+    const ext = extname(name).toLowerCase();
+    if (!ext) {
+      const stem = Array.from(name).slice(0, 116);
+      while (Buffer.byteLength(stem.join('') + '.txt') > 190) stem.pop();
+      name = stem.join('').trimEnd() + '.txt';
+    } else if (!safeTextFileExts.has(ext)) continue;
+    let content = block.body.replace(/^\r?\n|\r?\n$/gu, '');
+    const fenced = /^(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1\s*$/u.exec(content.trim());
+    if (fenced) content = fenced[2];
+    if (!content.trim() || Buffer.byteLength(content, 'utf8') > maxTextFileBytes) continue;
+    return { name, content: content.toWellFormed() };
   }
   return null;
 }

@@ -286,6 +286,60 @@ export class MemoryStore {
       .all(chatKey, JSON.stringify(senderIds), JSON.stringify(excluded), count);
   }
 
+  recentCrossChat(chatKey, senderIds, excluded, { sinceTs = 0, limit = 6, includePrivate = true } = {}) {
+    readChatKey(chatKey);
+    if (!limit || !senderIds.length) return [];
+    const sendersJson = JSON.stringify(senderIds);
+    const excludedJson = JSON.stringify(excluded);
+    const humans = this.query(`SELECT * FROM messages
+      WHERE chat_key <> ? AND recalled = 0 AND is_self = 0 AND local_only = 0
+        AND ts >= ? AND (? OR scope <> 'private')
+        AND sender_id IN (SELECT value FROM json_each(?))
+        AND id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY ts DESC, id DESC LIMIT ?`)
+      .all(chatKey, sinceTs, Number(includePrivate), sendersJson, excludedJson, limit * 2);
+    const privateKeys = includePrivate ? senderIds.map((id) => `private:${id}`).filter((key) => key !== chatKey) : [];
+    const groupKeys = [...new Set(humans.filter((row) => row.scope === 'group').map((row) => row.chat_key))];
+    const selfRows = [];
+    if (privateKeys.length) {
+      selfRows.push(...this.query(`SELECT * FROM messages
+        WHERE chat_key IN (SELECT value FROM json_each(?)) AND recalled = 0 AND is_self = 1 AND local_only = 0
+          AND ts >= ? AND id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY ts DESC, id DESC LIMIT ?`)
+        .all(JSON.stringify(privateKeys), sinceTs, excludedJson, limit * 2));
+    }
+    if (groupKeys.length) {
+      const groupSelf = this.query(`SELECT * FROM messages
+        WHERE chat_key IN (SELECT value FROM json_each(?)) AND recalled = 0 AND is_self = 1 AND local_only = 0
+          AND ts >= ? AND id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY ts DESC, id DESC LIMIT ?`)
+        .all(JSON.stringify(groupKeys), sinceTs, excludedJson, limit * 3);
+      const senderSet = new Set(senderIds);
+      const humanByChat = new Map();
+      for (const row of humans) {
+        if (row.scope !== 'group') continue;
+        const list = humanByChat.get(row.chat_key) ?? [];
+        list.push(row);
+        humanByChat.set(row.chat_key, list);
+      }
+      for (const row of groupSelf) {
+        const peers = humanByChat.get(row.chat_key) ?? [];
+        const near = senderSet.has(row.reply_target)
+          || peers.some((peer) => row.id > peer.id && row.id - peer.id <= 4 && row.ts >= peer.ts && row.ts - peer.ts <= 120000);
+        if (near) selfRows.push(row);
+      }
+    }
+    const byId = new Map();
+    for (const row of [...humans, ...selfRows]) byId.set(row.id, row);
+    return [...byId.values()].sort((a, b) => b.ts - a.ts || b.id - a.id).slice(0, limit).reverse();
+  }
+
+  speakerGroups(senderId, limit = 6) {
+    return this.query(`SELECT chat_key FROM messages
+      WHERE sender_id = ? AND scope = 'group' AND recalled = 0 AND is_self = 0 AND local_only = 0
+      GROUP BY chat_key ORDER BY MAX(ts) DESC LIMIT ?`).all(senderId, limit).map(({ chat_key }) => chat_key);
+  }
+
   session(chatKey) {
     readChatKey(chatKey);
     return this.query('SELECT * FROM chat_sessions WHERE chat_key = ?').get(chatKey)

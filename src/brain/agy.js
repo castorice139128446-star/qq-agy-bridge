@@ -265,16 +265,17 @@ export function cleanText(text) {
 
 export function replyBubbles(text) {
   const cleaned = cleanText(text);
+  const stripped = stripReplyDirectives(cleaned);
   const json = cleaned.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   let bubbles;
   if (json.startsWith('[')) {
     try { bubbles = JSON.parse(json); } catch { /* literal bracket in natural text */ }
   }
-  if (bubbles === undefined && /^(?:\x60{3,}|~{3,})/mu.test(cleaned)) bubbles = [cleaned];
-  if (bubbles === undefined) bubbles = stripReplyDirectives(cleaned).split(/^[^\S\r\n]*---[^\S\r\n]*$/mu);
+  if (bubbles === undefined && /^(?:\x60{3,}|~{3,})/mu.test(stripped)) bubbles = [stripped];
+  if (bubbles === undefined) bubbles = stripped.split(/^[^\S\r\n]*---[^\S\r\n]*$/mu);
   if (!Array.isArray(bubbles) || !bubbles.every((bubble) => typeof bubble === 'string')) return [];
   return bubbles.map((bubble) => cleanText(stripReplyDirectives(bubble))).filter((bubble) => bubble && !/\[object Object\]/iu.test(bubble))
-    .slice(0, 3).map((bubble) => Array.from(bubble).slice(0, 500).join(''));
+    .slice(0, 3).map((bubble) => Array.from(bubble).slice(0, 8000).join(''));
 }
 
 export function modelFailure(error) {
