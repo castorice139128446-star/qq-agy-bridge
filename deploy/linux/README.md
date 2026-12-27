@@ -26,7 +26,7 @@
 | [`lock-qq-updates.sh`](lock-qq-updates.sh) | 对 Linux QQ 3.2.35 施加**三重锁死更新**（程序目录禁写 + 钉死 `versions/config.json` + ext4 `chattr +i` 不可变锁） |
 | [`agy-login.sh`](agy-login.sh) | 在 `data/agy-profile` 隔离目录内以 `--no-browser` 模式登录 `agy`（自动读取 `/etc/hakimi/proxy.env`） |
 | [`grab-qr.sh`](grab-qr.sh) | 从虚拟桌面 `:99` 截取 Linux QQ 登录二维码（自动勾选「自动登录」、二维码过期自动点击刷新并放大 2 倍输出高清图） |
-| [`hakimi-safe-restart.sh`](hakimi-safe-restart.sh) | 生产安全重启门禁：检查可用内存 ≥ 300 MiB → 全量运行 351 项 `node --test` → 重启 `hakimi-bridge` → 等待 `/health` 就绪（失败自动回滚 Git） |
+| [`hakimi-safe-restart.sh`](hakimi-safe-restart.sh) | 生产安全重启门禁：检查可用内存 ≥ 500 MiB → 低内存串行运行全量 410 项 `node --test` → 重启 `hakimi-bridge` → 等待 `/health` 就绪（失败自动回滚 Git） |
 | [`export-server-bundle.sh`](export-server-bundle.sh) | 导出 `qq-agy-bridge` 私有备份（SQLite 崩溃一致快照 + 记忆 + 表情包 + `config.json`，权限 `0600`，不含第三方二进制） |
 | [`hakimi-ops-server.mjs`](hakimi-ops-server.mjs) | 可选远程运维服务：配合 `config.json` 的 `agyOps`，允许主人在 QQ 里用 `/agy <指令>` 远程维护服务器 |
 

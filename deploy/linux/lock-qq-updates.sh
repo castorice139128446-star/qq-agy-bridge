@@ -14,7 +14,7 @@ fi
 
 echo "[lock-qq] Locking QQ binaries and hot-update directory..."
 
-if [[ -L "$HAKIMI_HOME/.config" || -L "$HAKIMI_HOME/.config/QQ" || -L "$VERSIONS_DIR" ]]; then
+if [[ -L "$HAKIMI_HOME" || -L "$HAKIMI_HOME/.config" || -L "$HAKIMI_HOME/.config/QQ" || -L "$VERSIONS_DIR" ]]; then
   echo "ERROR: Refusing to operate on symlinked QQ config path under $HAKIMI_HOME" >&2
   exit 1
 fi
@@ -35,11 +35,19 @@ if [[ -d "$VERSIONS_DIR" ]]; then
 fi
 
 mkdir -p "$VERSIONS_DIR"
+chown root:root "$VERSIONS_DIR"
+chmod 0755 "$VERSIONS_DIR"
 
-# Remove any downloaded hot-update packages or version folders
+if [[ -L "$CONFIG_FILE" || -L "$VERSIONS_DIR/setting.json" ]]; then
+  echo "ERROR: Refusing to overwrite symlinked config.json or setting.json under $VERSIONS_DIR" >&2
+  exit 1
+fi
+
+# Remove any downloaded hot-update packages or version folders (including any stray symlinks)
 find "$VERSIONS_DIR" -mindepth 1 -maxdepth 1 ! -name 'config.json' ! -name 'setting.json' -exec rm -rf {} +
 
-cat > "$CONFIG_FILE" <<'EOF'
+TMP_CONFIG="$(mktemp "$VERSIONS_DIR/.config.json.XXXXXX")"
+cat > "$TMP_CONFIG" <<'EOF'
 {
   "baseVersion": "3.2.34-53644",
   "curVersion": "3.2.34-53644",
@@ -51,13 +59,20 @@ cat > "$CONFIG_FILE" <<'EOF'
   "readyInstaller": ""
 }
 EOF
+chown root:root "$TMP_CONFIG"
+chmod 0444 "$TMP_CONFIG"
+mv -f "$TMP_CONFIG" "$CONFIG_FILE"
 
 if [[ ! -f "$VERSIONS_DIR/setting.json" ]]; then
-  echo '{"launcherCounts":1}' > "$VERSIONS_DIR/setting.json"
+  TMP_SETTING="$(mktemp "$VERSIONS_DIR/.setting.json.XXXXXX")"
+  echo '{"launcherCounts":1}' > "$TMP_SETTING"
+  chown root:root "$TMP_SETTING"
+  chmod 0444 "$TMP_SETTING"
+  mv -f "$TMP_SETTING" "$VERSIONS_DIR/setting.json"
 fi
 
 # Ownership root:root + read-only mode prevents non-root user `hakimi` from writing updates
-chown -R root:root "$VERSIONS_DIR"
+chown -hR root:root "$VERSIONS_DIR"
 chmod 0444 "$CONFIG_FILE" "$VERSIONS_DIR/setting.json"
 chmod 0555 "$VERSIONS_DIR"
 

@@ -88,7 +88,8 @@ export function buildFallbackContent(prompt, fallbackMedia, mediaDir, tierName =
     for (const view of views) {
       if (!view?.path) continue;
       const base = view.handle || '图片';
-      const suffix = view.gifFrame ? ` 动图第${view.gifFrame}帧` : view.tile && view.total ? ` 第${view.tile}/${view.total}片` : '';
+      const tileTotal = view.tiles ?? view.total;
+      const suffix = view.gifFrame ? ` 动图第${view.gifFrame}帧` : view.tile && tileTotal ? ` 第${view.tile}/${tileTotal}片` : '';
       tryAttach(view.path, `[附图 ${base}${suffix}]`);
     }
   }
@@ -227,7 +228,8 @@ export function pruneAgyCliLogs(profile, { now = Date.now(), maxAgeMs = 7 * 8640
     if (!existsSync(dir)) return 0;
     const root = realpathSync(profile);
     const actual = realpathSync(dir);
-    if (!actual.startsWith(root)) return 0;
+    const rel = relative(root, actual);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return 0;
     let removed = 0;
     for (const entry of readdirSync(actual, { withFileTypes: true })) {
       if (!entry.isFile() || !/^cli-\d{8}_\d{6}\.log$/u.test(entry.name)) continue;
@@ -266,10 +268,19 @@ export function cleanText(text) {
 export function replyBubbles(text) {
   const cleaned = cleanText(text);
   const stripped = stripReplyDirectives(cleaned);
-  const json = cleaned.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
+  const fencedJson = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(cleaned);
+  const json = fencedJson ? fencedJson[1] : cleaned;
   let bubbles;
   if (json.startsWith('[')) {
-    try { bubbles = JSON.parse(json); } catch { /* literal bracket in natural text */ }
+    try {
+      const parsed = JSON.parse(json);
+      if (Array.isArray(parsed)) {
+        const allStrings = parsed.every((bubble) => typeof bubble === 'string');
+        const allObjects = parsed.length > 0 && parsed.every((bubble) => bubble && typeof bubble === 'object');
+        if (allStrings) bubbles = parsed;
+        else if (!fencedJson && !allObjects) bubbles = parsed;
+      }
+    } catch { /* literal bracket in natural text */ }
   }
   if (bubbles === undefined && /^(?:\x60{3,}|~{3,})/mu.test(stripped)) bubbles = [stripped];
   if (bubbles === undefined) bubbles = stripped.split(/^[^\S\r\n]*---[^\S\r\n]*$/mu);
@@ -367,7 +378,16 @@ function execute(bin, args, { cwd, env, timeout, signal, input }) {
   return new Promise((resolveResult, reject) => {
     if (signal.aborted) { reject(new AgyError('agy 已取消')); return; }
     const child = spawn(bin, args, { cwd, env, detached: process.platform !== 'win32', shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    if (process.platform !== 'win32') child.once('exit', () => killWorker(child));
+    let drainTimer;
+    child.once('exit', () => {
+      if (process.platform !== 'win32') killWorker(child);
+      drainTimer = setTimeout(() => {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 1500);
+      drainTimer.unref?.();
+    });
     let failure;
     const stop = (error) => {
       failure ??= error;
@@ -387,6 +407,7 @@ function execute(bin, args, { cwd, env, timeout, signal, input }) {
     child.on('error', () => { failure ??= new AgyError('无法启动 agy，请检查 brain.agyBin'); });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       signal.removeEventListener('abort', abort);
       if (failure) reject(failure);
       else resolveResult({ code, stdout, stderr });
@@ -415,14 +436,22 @@ class AgyWorker {
     this.toolsEnabled = tierName !== 'summarizer';
     this.child = spawn(bin, args, { cwd, detached: process.platform !== 'win32', env: { ...env, QQ_AGY_MEDIA_TOOLS: this.toolsEnabled ? 'on' : 'off' }, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.closed = new Promise((done) => {
+      let drainTimer;
       this.child.once('exit', () => {
         if (process.platform !== 'win32') killWorker(this.child);
+        drainTimer = setTimeout(() => {
+          this.child.stdin?.destroy();
+          this.child.stdout?.destroy();
+          this.child.stderr?.destroy();
+        }, 1500);
+        drainTimer.unref?.();
       });
       this.child.on('close', (code, signal) => {
         const detail = 'agy worker 退出 code=' + code + ' signal=' + (signal ?? 'none');
         if (signal || code) log.warn?.(detail);
         else log.info?.(detail);
         this.closing = true;
+        clearTimeout(drainTimer);
         clearTimeout(this.killTimer);
         clearTimeout(this.idleTimer);
         this.failure ??= cliError(this.stderr, this.conversationId);
@@ -454,6 +483,7 @@ class AgyWorker {
     const input = this.pending?.input;
     if (!this.ready || this.closing || !input) return;
     this.pending.input = '';
+    this.stderr = '';
     this.child.stdin.write(input, 'utf8');
   }
 
@@ -780,34 +810,34 @@ export class AgyBrain {
       throw cancelled();
     }
     this.fallbackActive++;
-    const content = buildFallbackContent(prompt, fallbackMedia, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName);
-    const payloadBody = { model, messages: [{ role: 'user', content }], max_tokens: tierName === 'chat' ? 2048 : 4096 };
-    if (tierName === 'chat' && /^(?:models\/)?gemini-[34](?:\.\d+)?-(?!.*lite)/iu.test(model)) {
-      payloadBody.reasoning_effort = 'low';
-    }
-    const encoded = JSON.stringify(payloadBody);
-    const requestDeadline = performance.now() + timeout;
-    const attempt = async () => {
-      const remaining = Math.max(1000, Math.round(requestDeadline - performance.now()));
-      const response = await this.request(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.any([active, AbortSignal.timeout(remaining)]),
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: encoded,
-      });
-      if (!response.ok) {
-        await response.body?.cancel?.().catch(() => {});
-        throw Object.assign(new Error('HTTP ' + response.status), { httpStatus: response.status });
-      }
-      const payload = await response.json();
-      const choice = payload.choices?.[0];
-      const content = choice?.message?.content;
-      const text = cleanText(content);
-      if (choice?.finish_reason === 'length' && (!text || tierName === 'summarizer')) throw Object.assign(new Error('truncated'), { reason: 'length' });
-      if (!text && !(allowEmpty && typeof content === 'string')) throw Object.assign(new Error('empty'), { reason: choice?.finish_reason || 'empty' });
-      if (active.aborted) throw cancelled();
-      return { text, conversationId: '' };
-    };
     try {
+      const content = buildFallbackContent(prompt, fallbackMedia, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName);
+      const payloadBody = { model, messages: [{ role: 'user', content }], max_tokens: tierName === 'chat' ? 2048 : 4096 };
+      if (tierName === 'chat' && /^(?:models\/)?gemini-[34](?:\.\d+)?-(?!.*lite)/iu.test(model)) {
+        payloadBody.reasoning_effort = 'low';
+      }
+      const encoded = JSON.stringify(payloadBody);
+      const requestDeadline = performance.now() + timeout;
+      const attempt = async () => {
+        const remaining = Math.max(1000, Math.round(requestDeadline - performance.now()));
+        const response = await this.request(url, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.any([active, AbortSignal.timeout(remaining)]),
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: encoded,
+        });
+        if (!response.ok) {
+          await response.body?.cancel?.().catch(() => {});
+          throw Object.assign(new Error('HTTP ' + response.status), { httpStatus: response.status });
+        }
+        const payload = await response.json();
+        const choice = payload.choices?.[0];
+        const content = choice?.message?.content;
+        const text = cleanText(content);
+        if (choice?.finish_reason === 'length' && (!text || tierName === 'summarizer')) throw Object.assign(new Error('truncated'), { reason: 'length' });
+        if (!text && !(allowEmpty && typeof content === 'string')) throw Object.assign(new Error('empty'), { reason: choice?.finish_reason || 'empty' });
+        if (active.aborted) throw cancelled();
+        return { text, conversationId: '' };
+      };
       try {
         return await attempt();
       } catch (firstError) {

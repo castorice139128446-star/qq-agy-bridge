@@ -99,7 +99,7 @@ export class MemoryStore {
       this.db.exec('COMMIT');
       return value;
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore if SQLite already rolled back */ }
       throw error;
     }
   }
@@ -249,10 +249,11 @@ export class MemoryStore {
 
   evidenceIntact(chatKey, ids) {
     if (chatKey !== null) readChatKey(chatKey);
-    if (!ids.length) return true;
+    const unique = [...new Set(ids)];
+    if (!unique.length) return true;
     return this.query(`SELECT COUNT(*) AS n FROM messages WHERE recalled = 0 AND local_only = 0
       AND (? IS NULL OR chat_key = ?) AND id IN (SELECT value FROM json_each(?))`)
-      .get(chatKey, chatKey, JSON.stringify(ids)).n === ids.length;
+      .get(chatKey, chatKey, JSON.stringify(unique)).n === unique.length;
   }
 
   fresh(chatKey, count) {
@@ -266,24 +267,46 @@ export class MemoryStore {
       .all(chatKey, after, through, limit).reverse();
   }
 
-  search(chatKey, terms, excluded, count, { crossChatMemory = false, seenFrom = 0, seenThrough = 0 } = {}) {
+  search(chatKey, terms, excluded, count, {
+    crossChatMemory = false, seenFrom = 0, seenThrough = 0,
+    allowedPrivateKeys = null, allowedGroupKeys = null, ignoredBotIds = [],
+  } = {}) {
     readChatKey(chatKey);
     const match = [...new Set(terms)].filter(Boolean).slice(0, 40).map((term) => `"${term.replaceAll('"', '""')}"`).join(' OR ');
     if (!match || !count) return [];
+    const privJson = allowedPrivateKeys === null ? null : JSON.stringify(allowedPrivateKeys);
+    const grpJson = allowedGroupKeys === null ? null : JSON.stringify(allowedGroupKeys);
+    const ignoredJson = JSON.stringify(ignoredBotIds);
     return this.query(`SELECT m.* FROM messages_fts AS f JOIN messages AS m ON m.id = f.rowid AND m.chat_key = f.chat_key
       WHERE messages_fts MATCH ? AND (? OR m.chat_key = ?) AND m.recalled = 0 AND m.is_self = 0 AND m.local_only = 0
+        AND m.sender_id NOT IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR m.scope <> 'private' OR m.chat_key IN (SELECT value FROM json_each(?)))
+        AND (? IS NULL OR m.scope <> 'group' OR m.chat_key IN (SELECT value FROM json_each(?)))
         AND m.id NOT IN (SELECT value FROM json_each(?))
         AND (m.chat_key <> ? OR m.id NOT BETWEEN ? AND ?)
-      ORDER BY bm25(messages_fts), m.id DESC LIMIT ?`).all(match, Number(crossChatMemory), chatKey, JSON.stringify(excluded), chatKey, seenFrom, seenThrough, count);
+      ORDER BY bm25(messages_fts), m.id DESC LIMIT ?`).all(
+      match, Number(crossChatMemory), chatKey, ignoredJson,
+      privJson, privJson, grpJson, grpJson,
+      JSON.stringify(excluded), chatKey, seenFrom, seenThrough, count,
+    );
   }
 
-  recentBySenders(chatKey, senderIds, excluded, count) {
+  recentBySenders(chatKey, senderIds, excluded, count, {
+    includePrivate = true, allowedPrivateKeys = null, allowedGroupKeys = null, ignoredBotIds = [],
+  } = {}) {
     readChatKey(chatKey);
     if (!count || !senderIds.length) return [];
+    const privJson = allowedPrivateKeys === null ? null : JSON.stringify(allowedPrivateKeys);
+    const grpJson = allowedGroupKeys === null ? null : JSON.stringify(allowedGroupKeys);
+    const ignoredJson = JSON.stringify(ignoredBotIds);
     return this.query(`SELECT * FROM messages WHERE chat_key <> ? AND recalled = 0 AND is_self = 0 AND local_only = 0
+      AND (? OR scope <> 'private')
+      AND sender_id NOT IN (SELECT value FROM json_each(?))
+      AND (? IS NULL OR scope <> 'private' OR chat_key IN (SELECT value FROM json_each(?)))
+      AND (? IS NULL OR scope <> 'group' OR chat_key IN (SELECT value FROM json_each(?)))
       AND sender_id IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))
       ORDER BY (chat_key = 'private:' || sender_id) DESC, ts DESC, id DESC LIMIT ?`)
-      .all(chatKey, JSON.stringify(senderIds), JSON.stringify(excluded), count);
+      .all(chatKey, Number(includePrivate), ignoredJson, privJson, privJson, grpJson, grpJson, JSON.stringify(senderIds), JSON.stringify(excluded), count);
   }
 
   recentCrossChat(chatKey, senderIds, excluded, { sinceTs = 0, limit = 8, includePrivate = true, ignoredBotIds = [] } = {}) {

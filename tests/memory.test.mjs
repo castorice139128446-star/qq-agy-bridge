@@ -639,3 +639,56 @@ test('其他群友从群聊切到私聊时带入完整群上下文（含他人�
   const strangerCtx = manager.turnContext(strangerPriv, [{ ...message(206, '你好', { chatKey: strangerPriv, senderId: '20099' }), ts: t0 + 70000 }]);
   assert.equal(strangerCtx.full.crossChatRecent, undefined);
 });
+
+test('跨会话 FTS 召回严禁泄露第三方私聊、尊重巡视隔离与忽略机器人，且画像优先保留手动备注不算隐藏注释字节', (t) => {
+  const { root, store, manager } = setup(t, { crossChatMemory: true, freshTailCount: 2, maxUserProfileBytes: 220 });
+  manager.ignoredBots.add('99999');
+  const ownerPriv = 'private:10001';
+  const strangerPriv = 'private:20099';
+  const t0 = TS;
+
+  store.insert({ ...message(301, '私密暗号蓝莓派只在咱俩私聊说', { chatKey: ownerPriv, senderId: '10001' }), ts: t0 });
+  store.insert({ ...message(302, '忽略机器人蓝莓派刷屏', { chatKey: CHAT, senderId: '99999' }), ts: t0 + 1000 });
+  store.insert({ ...message(303, '群友甲也在群里聊过香蕉牛奶', { chatKey: CHAT, senderId: '20001' }), ts: t0 + 2000 });
+
+  // 1) 群里别人提相同关键词“蓝莓派”，不能召回主人私聊，也不召回被忽略机器人的发言
+  const otherAsk = { ...message(304, '小星 蓝莓派好吃吗', { chatKey: CHAT, senderId: '20002' }), ts: t0 + 5000 };
+  store.insert(otherAsk);
+  const otherGroupCtx = manager.turnContext(CHAT, [otherAsk]);
+  assert.equal(otherGroupCtx.full.recall.some((line) => line.includes('私密暗号蓝莓派')), false);
+  assert.equal(otherGroupCtx.full.recall.some((line) => line.includes('99999')), false);
+
+  // 2) 陌生人私聊提“蓝莓派”或“香蕉牛奶”，既不能召回主人私聊，也不能召回从未参与过的群 1234
+  const strangerAsk = { ...message(305, '蓝莓派 香蕉牛奶', { chatKey: strangerPriv, senderId: '20099' }), ts: t0 + 6000 };
+  store.insert(strangerAsk);
+  const strangerCtx = manager.turnContext(strangerPriv, [strangerAsk]);
+  assert.deepEqual(strangerCtx.full.recall, []);
+
+  // 3) 主人本人在群里主动问“蓝莓派”可召回自己私聊，但被动群巡视 includePrivateCrossChat=false 绝不召回私聊
+  const ownerAsk = { ...message(306, '小星 我上次私聊说蓝莓派', { chatKey: CHAT, senderId: '10001' }), ts: t0 + 7000 };
+  store.insert(ownerAsk);
+  const ownerGroupCtx = manager.turnContext(CHAT, [ownerAsk]);
+  assert(ownerGroupCtx.full.recall.some((line) => line.includes('私密暗号蓝莓派')));
+  const proactiveCtx = manager.turnContext(CHAT, [ownerAsk], undefined, '10000', [], { includePrivateCrossChat: false });
+  assert.equal(proactiveCtx.full.recall.some((line) => line.includes('[私聊]')), false);
+
+  // 4) 画像预算按可见正文计算（排除 <!-- qq-memory:... -->），且手写备注优先保留不被自动 facts 挤掉
+  const profilePath = join(root, 'memory', 'users', '10001.md');
+  atomicWrite(profilePath, '主人手动置顶备注不可覆盖\n');
+  store.insert({ ...message(310, '喜欢玩很多游戏', { chatKey: ownerPriv, senderId: '10001' }), ts: t0 + 8000 });
+  store.insert({ ...message(311, '平时爱喝冰美式', { chatKey: ownerPriv, senderId: '10001' }), ts: t0 + 9000 });
+  store.insert({ ...message(312, '周末常常熬夜打游戏看番剧写代码聊技术', { chatKey: ownerPriv, senderId: '10001' }), ts: t0 + 10000 });
+  manager.writeMemory(ownerPriv, {
+    journal: [], group: [],
+    users: {
+      '10001': [
+        { key: '习惯一', value: '喜欢玩很多热门游戏和看前瞻直播', evidence: ['310'] },
+        { key: '习惯二', value: '平时最爱喝无糖冰美式咖啡提神', evidence: ['311'] },
+        { key: '习惯三', value: '周末常常熬夜打游戏看番剧写代码聊技术', evidence: ['312'] },
+      ],
+    },
+  }, ['310', '311', '312'].map((mid) => store.byMid(ownerPriv, mid)), ['10001']);
+  const saved = readFileSync(profilePath, 'utf8');
+  assert(saved.startsWith('主人手动置顶备注不可覆盖\n'), '手写备注应优先完整保留');
+  assert(saved.includes('习惯三'), '可见正文预算排除隐藏注释后应能保留最新事实');
+});

@@ -71,6 +71,7 @@ function redactSecrets(text) {
   for (const s of secrets) out = out.replaceAll(s, '[REDACTED]');
   out = out.replace(/(?:Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/giu, 'Bearer [REDACTED]');
   out = out.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/gu, '[REDACTED]');
+  out = out.replace(/\b(?:p_skey|skey|pt4_token|webui\.token)\s*[=:]\s*[^\s;,]+/giu, '[REDACTED]');
   return out;
 }
 
@@ -97,14 +98,23 @@ async function sendQq(job, bodyText) {
     const message = '【AGY运维】\n' + chunk;
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
+    const numericPeer = Number(job.peerId);
+    const targetPeer = Number.isSafeInteger(numericPeer) ? numericPeer : job.peerId;
     const res = await fetch(`${ONEBOT_HTTP_URL}/${action}`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ [targetKey]: Number(job.peerId) || job.peerId, message }),
+      body: JSON.stringify({ [targetKey]: targetPeer, message }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
       console.error(`[hakimi-ops] OneBot HTTP ${res.status} sending to ${job.chatKey}`);
+    } else {
+      try {
+        const body = await res.json();
+        if (body && typeof body.retcode === 'number' && body.retcode !== 0) {
+          console.error(`[hakimi-ops] OneBot retcode=${body.retcode} sending to ${job.chatKey}`);
+        }
+      } catch { /* ignore non-JSON OneBot response */ }
     }
   }
 }
@@ -285,13 +295,13 @@ async function processQueue() {
         state.turnCount += 1;
         state.lastStatus = `成功 (${sec}s)`;
         state.lastFinishedAt = new Date().toISOString();
-        state.lastSummary = res.text.slice(0, 120);
+        state.lastSummary = redactSecrets(res.text).slice(0, 120);
         saveState(state);
         await sendQq(job, `${res.text}\n\n（耗时 ${sec}s · 会话第 ${state.turnCount} 轮）`);
       } else {
         state.lastStatus = res.cancelled ? '已取消' : res.timedOut ? '超时' : '失败';
         state.lastFinishedAt = new Date().toISOString();
-        state.lastSummary = res.error.slice(0, 120);
+        state.lastSummary = redactSecrets(res.error).slice(0, 120);
         saveState(state);
         await sendQq(job, `本次执行未完成（${state.lastStatus}，耗时 ${sec}s）：\n${res.error}`);
       }

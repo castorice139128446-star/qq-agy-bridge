@@ -81,7 +81,7 @@ export async function requestAgyOps(message, command, { config, request, signal 
   const deadline = AbortSignal.timeout(timeoutMs);
   const headers = { Authorization: 'Bearer ' + token };
   const options = { headers, method: action === 'status' ? 'GET' : 'POST', redirect: 'error',
-    signal: AbortSignal.any([signal, deadline]) };
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline };
   if (action === 'run') {
     const { chatKey, scope, senderId, msgId } = message;
     headers['Content-Type'] = 'application/json';
@@ -90,7 +90,9 @@ export async function requestAgyOps(message, command, { config, request, signal 
   // Never echo an exception, HTTP status text or service error body into QQ.
   const invalid = '云端运维服务调用失败（响应异常）';
   try {
-    const response = await request(new URL('/' + action, url).href, options);
+    const target = new URL(url);
+    target.pathname = target.pathname.replace(/\/$/u, '') + '/' + action;
+    const response = await request(target.href, options);
     if (!response.ok || (action === 'run' && response.status !== 202)) {
       await response.body?.cancel?.();
       return Number.isInteger(response.status) ? '云端运维服务调用失败（HTTP ' + response.status + '）' : invalid;

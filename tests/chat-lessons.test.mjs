@@ -164,3 +164,52 @@ test('补发缓存仅保留最近五十个会话各五张，按序号校验文�
   assert(!image.exists());
   assert.equal(await get(51, 1), null);
 });
+
+test('主人教的全局梗永久置顶不被 12 条上限挤出或群友局部梗覆盖，主人常驻备忘全会话必带且仅主人可改', (t) => {
+  const dir = temp(t);
+  let now = 100;
+  const lessons = new ChatLessons(dir, { now: () => now });
+  const ownerCtx = { chatKey: 'private:99', userId: '99', owner: true };
+  const friendCtx = { chatKey: 'group:123', userId: '34', owner: false };
+
+  // 1) 主人私聊教 3 条全局梗
+  for (const [trig, rep] of [['67,6767', '回 Six seven!!'], ['魔', '直接回魔'], ['彳亍', '回彳亍']]) {
+    now += 10;
+    assert(lessons.apply(parse(`[[LEARN_MEME: ${trig} | ${rep} | scope=global]]`), ownerCtx));
+  }
+  // 2) 群友后来又教了 15 条新梗，甚至在群 123 用同触发词“魔”教了 scope=chat 局部梗
+  for (let i = 0; i < 15; i++) {
+    now += 10;
+    assert(lessons.apply(parse(`[[LEARN_MEME: 群梗${i} | 回群梗${i} | scope=global]]`), friendCtx));
+  }
+  now += 10;
+  assert(lessons.apply(parse('[[LEARN_MEME: 魔 | 群友瞎改版本 | scope=chat]]'), friendCtx));
+
+  // 在群 123 拉上下文（传入 ownerIds: ['99']）：主人 3 条全局梗全部置顶保留，不会被 12 条挤出，也不会被群友局部梗遮蔽
+  const ctx = lessons.context('group:123', '随便水群', () => true, { ownerIds: ['99'] });
+  assert.equal(ctx.memes.length, 15);
+  assert.deepEqual(ctx.memes.slice(0, 3).map((m) => m.trigger), ['彳亍', '魔', '67,6767']);
+  assert(ctx.memes.some((m) => m.trigger === '魔' && m.reply === '直接回魔'));
+  assert.equal(ctx.ownerNotes, undefined);
+
+  // 3) 主人常驻备忘 NOTE_OWNER / FORGET_OWNER_NOTE：非主人拒写，主人写入后跨所有群和私聊常驻，支持去重与精确删除
+  const addNote = parse('[[NOTE_OWNER: 群里玩梗要干脆利落别说教]]');
+  assert.deepEqual(addNote.ownerNote, { op: 'NOTE_OWNER', text: '群里玩梗要干脆利落别说教' });
+  assert.equal(stripReplyDirectives('收到啦\n[[NOTE_OWNER: 群里玩梗要干脆利落别说教]]').trim(), '收到啦');
+  assert.equal(lessons.apply(addNote, friendCtx), false);
+  assert.equal(lessons.apply(addNote, ownerCtx), true);
+  assert.equal(lessons.apply(addNote, ownerCtx), true);
+  assert.equal(lessons.ownerNotes.rows.length, 1);
+  assert.equal(lessons.apply(parse('[[NOTE_OWNER: 别人问起游戏动态时优先提鸣潮和星铁]]'), ownerCtx), true);
+
+  const reopened = new ChatLessons(dir, { now: () => now });
+  assert.deepEqual(reopened.context('group:999', '', () => true, { ownerIds: ['99'] }).ownerNotes, [
+    '别人问起游戏动态时优先提鸣潮和星铁',
+    '群里玩梗要干脆利落别说教',
+  ]);
+  assert.equal(reopened.apply(parse('[[FORGET_OWNER_NOTE: 玩梗]]'), friendCtx), false);
+  assert.equal(reopened.apply(parse('[[FORGET_OWNER_NOTE: 玩梗]]'), ownerCtx), true);
+  assert.deepEqual(reopened.context('private:88', '', () => true, { ownerIds: ['99'] }).ownerNotes, [
+    '别人问起游戏动态时优先提鸣潮和星铁',
+  ]);
+});

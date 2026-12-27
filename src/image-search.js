@@ -362,6 +362,7 @@ export class ImageSearcher {
       try {
         const result = await withImageDownload(signal, () => this.download(url, {
           signal, headers, timeoutMs, maxBytes: this.maxImageBytes,
+          accept: (type) => ['', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/octet-stream'].includes(type),
         }));
         bytes = Buffer.isBuffer(result) ? result : result.body;
       } catch { continue; }

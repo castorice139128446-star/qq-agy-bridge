@@ -261,11 +261,26 @@ function metaContent(html, names) {
   return '';
 }
 
+function extractBetween(text, openRe, closeTag, maxSlice = 262144) {
+  const match = openRe.exec(text);
+  if (!match) return null;
+  const start = match.index + match[0].length;
+  const lower = text.slice(start, start + maxSlice).toLowerCase();
+  const endOffset = lower.indexOf(closeTag);
+  if (endOffset === -1) return null;
+  return text.slice(start, start + endOffset);
+}
+
 function jsonLdSummary(html) {
   const pieces = [];
-  for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json')[^>]*>([\s\S]{1,32768}?)<\/script\s*>/giu)) {
+  const openRe = /<script\b[^>]{0,1200}type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json')[^>]{0,1200}>/giu;
+  const lowerHtml = html.toLowerCase();
+  for (const match of html.matchAll(openRe)) {
+    const start = match.index + match[0].length;
+    const end = lowerHtml.indexOf('</script', start);
+    if (end === -1 || end - start > 32768) continue;
     try {
-      const parsed = JSON.parse(match[1]);
+      const parsed = JSON.parse(html.slice(start, end));
       const items = Array.isArray(parsed) ? parsed : [parsed];
       for (const item of items) {
         if (!objects(item)) continue;
@@ -282,16 +297,25 @@ function jsonLdSummary(html) {
 }
 
 export function readablePage(body, type) {
-  const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body);
-  if (type === 'text/plain') return { title: '', text: clean(text, 1500) };
-  const rawTitle = clean(noTags(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/iu.exec(text)?.[1] ?? ''), 240);
+  const raw = Buffer.isBuffer(body) ? body.toString('utf8') : String(body);
+  if (type === 'text/plain') return { title: '', text: clean(raw, 1500) };
+  const text = raw.length > 524288 ? raw.slice(0, 524288) : raw;
+  const rawTitle = clean(noTags(extractBetween(text, /<title\b[^>]{0,512}>/iu, '</title', 4096) ?? ''), 240);
   const ogTitle = metaContent(text, ['og:title', 'twitter:title']);
   const metaDesc = metaContent(text, ['og:description', 'twitter:description', 'description']);
   const metaAuthor = metaContent(text, ['author', 'og:site_name']);
   const ldText = jsonLdSummary(text);
   const title = rawTitle || ogTitle;
-  const html = text.replace(/<!--[\s\S]*?-->/gu, '').replace(/<(head|script|style|noscript|svg|nav|footer|template)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, ' ');
-  const article = /<(?:article|main)\b[^>]*>([\s\S]*?)<\/(?:article|main)\s*>/iu.exec(html)?.[1] ?? html;
+  const html = text
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, '')
+    .replace(/<(head|script|style|noscript|svg|nav|footer|template)\b[^>]{0,512}>[\s\S]*?(?:<\/\1\s*>|$)/giu, ' ');
+  const articleOpen = /<(article|main)\b[^>]{0,512}>/iu.exec(html);
+  let article = html;
+  if (articleOpen) {
+    const start = articleOpen.index + articleOpen[0].length;
+    const end = html.toLowerCase().indexOf('</' + articleOpen[1].toLowerCase(), start);
+    if (end !== -1) article = html.slice(start, end);
+  }
   const bodyText = clean(noTags(article), 1500);
   if (bodyText.length >= 60 || (!metaDesc && !ldText)) return { title, text: bodyText };
   const extras = [metaAuthor && !title.includes(metaAuthor) ? metaAuthor : '', ogTitle && ogTitle !== title ? ogTitle : '', metaDesc, ldText, bodyText]

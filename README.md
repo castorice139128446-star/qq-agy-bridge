@@ -36,7 +36,7 @@
   - SQLite WAL + FTS5（中文二元切词）原始流水 + 近期工作窗 + 每日日记 + 群/好友跨会话全局画像，支持消息撤回屏蔽。
   - 群聊主动巡视、60 秒智能跟进窗口、突发消息防抖合批、戳一戳、复读机、群欢迎、快捷表情回应、机器人同伴防互刷、跨聊只读查询与代发传话。
 - **社交扩展能力**：
-  - 真人可教全局/本群接梗词典（`LEARN_MEME`）、表情+文字连招（`SAVE_COMBO`）、群短期事件备忘（`NOTE_EVENT`）。
+  - 真人可教全局/本群接梗词典（`LEARN_MEME`，主人教的全局梗永久置顶常驻不被挤出或群友局部梗覆盖）、主人跨会话常驻备忘（`NOTE_OWNER` / `FORGET_OWNER_NOTE`）、表情+文字连招（`SAVE_COMBO`）、群短期事件备忘（`NOTE_EVENT`）。
   - 全网搜图（Pixiv 免会员热门分层搜索 + 翻页 + 同画师 + 引用升级无损原图 / Danbooru / Bing）。
   - AI 绘图（中转 API / Codex CLI + `data/self-refs/` 形象参考图 `ref=self` + 本地补发原图）。
   - 本地表情包收藏（MD5 去重、受保护包与批量导入脚本 `scripts/import-sticker-pack.mjs`）、定时提醒、公开文件下载与 QQ 闪传。
@@ -305,7 +305,7 @@ ssh -L 3199:127.0.0.1:3199 -L 5099:127.0.0.1:5099 <用户名>@<服务器IP>
 sudo systemctl status hakimi-xdpy hakimi-snowluma hakimi-qq hakimi-bridge --no-pager
 sudo journalctl -u hakimi-bridge -f
 
-# 改代码后的安全重启（检查可用内存 ≥ 300MiB → 跑完 351 项测试 → 重启 → 校验 /health，失败自动回滚）
+# 改代码后的安全重启（检查可用内存 ≥ 500MiB → 低内存串行跑完全量测试 → 重启 → 校验 /health，失败自动回滚）
 sudo bash /opt/qq-agy-bridge/deploy/linux/hakimi-safe-restart.sh
 
 # 导出私有记忆与配置备份（仅含 qq-agy-bridge 数据，权限 0600）
@@ -350,10 +350,10 @@ qq-agy-bridge/
 ├── scripts/
 │   └── import-sticker-pack.mjs       # 本地表情包批量导入工具
 ├── src/                              # 桥接核心源码（零 npm 依赖）
-└── tests/                            # 18 个测试文件，351 项零依赖原生测试
+└── tests/                            # 27 个测试文件，410 项零依赖原生测试
 ```
 
-运行全部 351 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
+运行全部 410 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
 
 ```bash
 npm test

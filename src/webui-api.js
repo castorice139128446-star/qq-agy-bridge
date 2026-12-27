@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
@@ -52,6 +52,7 @@ function localOrigin(headers) {
   try {
     const port = (url) => url.port || (url.protocol === 'https:' ? '443' : '80');
     const host = new URL('http://' + headers.host);
+    if (!isLoopback(host.hostname)) return false;
     return [headers.origin, headers.referer].every((value) => {
       if (value === undefined) return true;
       const url = new URL(value);
@@ -123,6 +124,28 @@ function posts(file) {
   } catch { return []; }
 }
 
+const maxLogTailBytes = 1024 * 1024;
+function readLogTail(filePath, maxBytes = maxLogTailBytes) {
+  const fd = openSync(filePath, 'r');
+  try {
+    const { size } = fstatSync(fd);
+    if (size <= 0) return '';
+    const start = Math.max(0, size - maxBytes);
+    const length = size - start;
+    const buffer = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = readSync(fd, buffer, offset, length - offset, start + offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    const text = buffer.subarray(0, offset).toString('utf8');
+    if (start === 0) return text;
+    const newline = text.indexOf('\n');
+    return newline === -1 ? '' : text.slice(newline + 1);
+  } finally { closeSync(fd); }
+}
+
 function logs(dir, params, safe) {
   const file = names(dir, /^bridge-\d{4}-\d\d-\d\d\.log$/u)[0];
   if (!file) return { date: null, file: null, lines: [] };
@@ -131,7 +154,7 @@ function logs(dir, params, safe) {
   const level = params.get('level')?.toUpperCase();
   const filter = ['INFO', 'WARN', 'ERROR'].includes(level) ? '[' + level + ']' : '';
   const query = params.get('q')?.trim().toLowerCase();
-  const lines = readFileSync(join(dir, file), 'utf8').split(/\r?\n/u)
+  const lines = readLogTail(join(dir, file)).split(/\r?\n/u)
     .filter((line) => line && (!filter || line.replace(/^\[[\d-]+ [^\]]+\]\s*/u, '').startsWith(filter)))
     .filter((line) => !query || safe(line).toLowerCase().includes(query)).slice(-limit);
   return { date: file.slice(7, -4), file, lines };
@@ -153,6 +176,7 @@ export function createWebUi({ root, dataDir, config, store, memory, health, remi
     const [path, query] = request.url.split('?', 2);
     const params = new URLSearchParams(query);
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'");
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Cache-Control', 'no-store');

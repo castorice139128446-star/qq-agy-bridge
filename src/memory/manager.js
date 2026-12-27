@@ -103,16 +103,22 @@ function readProfileFacts(lines) {
   return { facts, manual };
 }
 
+function visibleBytes(line) {
+  return Buffer.byteLength(`${line.replace(marker, '')}\n`);
+}
+
 function boundedProfile(facts, manual, budget) {
+  if (budget <= 0) return '';
+  const manualText = [...manual].join('\n');
+  const notes = manualText ? clip(manualText, budget).trimEnd() : '';
+  let spare = budget - (notes ? Buffer.byteLength(`${notes}\n`) : 0);
   const selected = [];
-  let spare = budget;
   for (const line of [...facts.values()].reverse()) {
-    const size = Buffer.byteLength(`${line}\n`);
+    const size = visibleBytes(line);
     if (size > spare) continue;
     spare -= size;
     selected.push(line);
   }
-  const notes = spare ? clip([...manual].join('\n'), spare - 1).trimEnd() : '';
   return [notes, ...selected.reverse()].filter(Boolean).map((line) => `${line}\n`).join('');
 }
 
@@ -207,11 +213,17 @@ export class MemoryManager {
     return { profiles, evidence: [...evidence] };
   }
 
-  recallRows(chatKey, terms, senders, excluded, seenRange) {
+  recallRows(chatKey, terms, senders, excluded, seenRange, privacy = {}) {
     const { crossChatMemory, recallTopK } = this.settings;
-    const rows = this.store.search(chatKey, terms, excluded, recallTopK, { ...seenRange, crossChatMemory });
+    const { includePrivate = true, allowedPrivateKeys = null, allowedGroupKeys = null } = privacy;
+    const ignoredBotIds = [...this.ignoredBots];
+    const rows = this.store.search(chatKey, terms, excluded, recallTopK, {
+      ...seenRange, crossChatMemory, allowedPrivateKeys, allowedGroupKeys, ignoredBotIds,
+    });
     if (crossChatMemory && rows.length < recallTopK) {
-      rows.push(...this.store.recentBySenders(chatKey, senders, [...excluded, ...rows.map((row) => row.id)], recallTopK - rows.length));
+      rows.push(...this.store.recentBySenders(chatKey, senders, [...excluded, ...rows.map((row) => row.id)], recallTopK - rows.length, {
+        includePrivate, allowedPrivateKeys, allowedGroupKeys, ignoredBotIds,
+      }));
     }
     return rows;
   }
@@ -311,11 +323,19 @@ export class MemoryManager {
     if (!preceding.length && !crossChatMemory && !terms.length && recallIntent.test(keywordText)) {
       terms = extractTerms(rows.filter((row) => !row.is_self && !triggerMids.has(row.msg_id)).slice(-3).map((row) => row.content).join(' '), this.aliases);
     }
-    const recall = this.recallRows(chatKey, terms, recallSenders, excluded);
     const triggerSpeakers = [...new Set([
       ...triggers.filter((message) => !message.isSelf && !this.ignoredBots.has(message.senderId) && !this.knownBots.has(message.senderId)).map((message) => message.senderId),
       ...(scope === 'private' ? [id] : []),
     ])].filter(isQqId).slice(0, 3);
+    const recallPrivacy = crossChatMemory ? {
+      includePrivate: includePrivateCrossChat,
+      allowedPrivateKeys: scope === 'private'
+        ? [chatKey]
+        : (includePrivateCrossChat ? triggerSpeakers.map((uid) => `private:${uid}`) : []),
+      allowedGroupKeys: scope === 'private' ? this.store.speakerGroups(id, 20) : null,
+    } : {};
+    if (scope === 'private') recallSenders = recallSenders.filter((uid) => uid === id);
+    const recall = this.recallRows(chatKey, terms, recallSenders, excluded, undefined, recallPrivacy);
     const anchorTs = Math.max(...focusRows.map((row) => row.ts), ...rows.map((row) => row.ts), 0) || this.now();
     const crossRecentRows = crossChatMemory && triggerSpeakers.length
       ? this.store.recentCrossChat(chatKey, triggerSpeakers, [...excluded, ...recall.map((row) => row.id)], {
@@ -375,7 +395,7 @@ export class MemoryManager {
     }
     const deltaFromId = known.freshFromId || freshFromId;
     const newRecall = this.recallRows(chatKey, terms, recallSenders, [...new Set([...excluded, ...knownEvidence])],
-      { seenFrom: deltaFromId, seenThrough: lastSeenMsgId });
+      { seenFrom: deltaFromId, seenThrough: lastSeenMsgId }, recallPrivacy);
     const newRecallIds = new Set(newRecall.map((row) => row.id));
     const newCrossRows = crossRecentRows.filter((row) => !knownEvidenceSet.has(row.id) && !newRecallIds.has(row.id));
     const changedUsers = {};
@@ -577,7 +597,7 @@ export class MemoryManager {
         const ids = proof.map((row) => row.id).join(',');
         const provenance = global ? `${chatKey}:${ids}:${profileHash(`${ids}:${key}:${value}`)}` : ids;
         const line = `- ${key}：${value} <!-- qq-memory:${provenance} -->`;
-        if (Buffer.byteLength(`${line}\n`) > budget) continue;
+        if (visibleBytes(line) > budget) continue;
         const normalized = key.normalize('NFKC').toLowerCase();
         const prior = global && marker.exec(facts.get(normalized) ?? '')?.groups;
         if (prior && Math.max(...evidenceIdsOf(prior)) > proof.at(-1).id) continue;

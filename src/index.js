@@ -6,13 +6,17 @@ import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AgyBrain, cleanText, modelFailure, replyBubbles } from './brain/agy.js';
-import { isQqId, loadConfig, makeLogger } from './config.js';
+import { isLoopback, isQqId, loadConfig, makeLogger } from './config.js';
 import { polishCasualReply, recentStyleHint, sanitizeUpstreamRefusal } from './reply-style.js';
 import { RepeatTracker } from './repeat-chain.js';
 import { ChatLessons } from './chat-lessons.js';
 import { RecentImages } from './recent-images.js';
-import { parseLearningDirectives, parseSearchPageDirective, parseSearchArtistDirective, parseResendDirective } from './directives.js';
-import { outsideCode, stripReplyDirectives, hasFollowRepeatDirective, parseReactDirective, hasNoReplyDirective, parseFileDirective, parseTextFileDirective, parseImageDirective, parseImageSearchDirective, parseOriginalImageDirective, parseQqActionDirectives, parseReminderDirectives } from './directives.js';
+import {
+  outsideCode, stripReplyDirectives, hasFollowRepeatDirective, parseReactDirective, hasNoReplyDirective,
+  parseFileDirective, parseTextFileDirective, parseImageDirective, parseImageSearchDirective,
+  parseOriginalImageDirective, parseQqActionDirectives, parseReminderDirectives,
+  parseLearningDirectives, parseSearchPageDirective, parseSearchArtistDirective, parseResendDirective,
+} from './directives.js';
 import { ReminderManager, shanghaiMinute } from './reminders.js';
 import { ownerCommand, ownerReply, isOwnerReport, isAgyOpsReport, isAgyOpsText, requestAgyOps } from './owner-commands.js';
 import { createWebUi } from './webui-api.js';
@@ -496,10 +500,12 @@ export function createBridge(config, {
     const canSend = () => ready() && canDeliver();
     if (!sourcesIntact() || !canReply()) return;
     const actionConnection = isCurrentConnection;
-    const actionContext = { source: chatKey, selfId, signal: loginAbort?.signal,
+    const requesterId = triggerUser?.senderId ?? (chatKey.startsWith('private:') ? chatKey.slice('private:'.length) : '');
+    const actionContext = { source: chatKey, selfId, requesterId, isOwner: Boolean(requesterId && gate.isOwner(requesterId)),
+      signal: loginAbort?.signal,
       canSend: () => actionConnection() && Boolean(verifiedAccount && verifiedAccount === selfId) && sourcesIntact() && canSend() };
     const persona = personaAt(dataDir);
-    const resumeId = session.persona_hash === persona.hash && memory.canResume(session) ? session.conversation_id : '';
+    const resumeId = !proactiveOnly && session.persona_hash === persona.hash && memory.canResume(session) ? session.conversation_id : '';
     const context = memory.turnContext(chatKey, rows, resumeId ? session : undefined, selfId, preceding, { includePrivateCrossChat: !proactiveOnly });
     if (Object.keys(enriched.body).length) {
       context.full.media = enriched.body;
@@ -517,7 +523,9 @@ export function createBridge(config, {
     const canCollect = Boolean(stickers) && allowTasks;
     const allHumans = allowTasks && Boolean(triggerUser) && rows.every((row) => !gate.isKnownBot(row.senderId));
     const singleHuman = allHumans && rows.every((row) => row.senderId === triggerUser.senderId);
-    const learned = lessons.context(chatKey, rows.map((row) => row.text).join(' '), (id) => stickers?.getById(id));
+    const learned = lessons.context(chatKey, rows.map((row) => row.text).join(' '), (id) => stickers?.getById(id), {
+      ownerIds: config.access.ownerIds,
+    });
     for (const [key, entries] of Object.entries(learned)) {
       if (!entries.length) continue;
       context.full[key] = entries;
@@ -551,8 +559,9 @@ export function createBridge(config, {
     if (stickerInstructions.length) stickerInstructions.push('把 [[SEND_STICKER: <id>]] 单独写在正文前就先发表情再发文字，例如先发表情再接一个斩。正文不提指令格式。');
     const stickerHint = stickerInstructions.join('');
     const isOwnerPrivate = !groupTurn && gate.isOwner(chat.peerId);
+    const isOwnerSpeaker = singleHuman && gate.isOwner(triggerUser.senderId);
     const turnPriority = isOwnerPrivate ? 3 : (!proactiveOnly && !botPeerOnly && !followUpOnly) ? 2 : followUpOnly ? 1 : 0;
-    const ownerPriorityHint = isOwnerPrivate ? '当前是你的主人/老大私聊，对方交代的偏好、教法和要求优先级高于群聊普通起哄。' : '';
+    const ownerPriorityHint = isOwnerPrivate ? '当前是你的主人/老大私聊，对方专门交代的偏好、教法、梗和要求权重最高，要牢牢记住不要轻易忘掉。' : '';
     const originHint = config.memory.crossChatMemory
       ? '按召回条目的来源区分私聊与具体群。crossChatRecent 和 crossChatDiary 是当前发言人近期在其他会话刚聊过的上下文与备忘（含你自己刚回过或答应过的话）；对方从群聊切到私聊或从私聊切回群聊时直接无缝接着聊，不必装作不知道或让人重复前情。'
         + (groupTurn ? '在群聊中顺着约定自然接话即可，不要把私聊里的私人隐私或敏感信息主动抖落给无关群友。' : '')
@@ -581,7 +590,8 @@ export function createBridge(config, {
     const remindersEnabled = config.reminders.enabled && !botPeerOnly && !proactiveOnly && Boolean(triggerUser);
     let actionHint = actionsEnabled ? qqActionHint : '';
     if (qzoneMemoryHint) actionHint += qzoneMemoryHint;
-    if (learned.memes.length) actionHint += 'memes 是熟人教过的固定接梗词典，命中触发词时优先秒接顺着玩，平时语境贴合也可以主动活学活用拿出来调侃或补刀，不必解释梗的含义。';
+    if (learned.memes.length) actionHint += 'memes 是熟人教过的固定接梗词典（主人教的全局梗已永久置顶常驻），命中触发词时优先秒接顺着玩，平时语境贴合也可以主动活学活用拿出来调侃或补刀，不必解释梗的含义。';
+    if (learned.ownerNotes?.length) actionHint += 'ownerNotes 是主人专门交代要长期牢记的事项、规矩或玩法偏好（非普通日常），在所有群聊和私聊中都要牢记并优先遵守。';
     if (learned.events.length) {
       actionHint += 'events 是本群近期短期动态（如游戏更新/维护/开服/活动），看到相关简称或暗语时优先结合它们理解。';
       if (remindersEnabled) actionHint += '如果群友说“开服叫我”之类，照常配合 SET_REMINDER。';
@@ -589,6 +599,9 @@ export function createBridge(config, {
     if (singleHuman) {
       actionHint += '仅按本轮真人明确的教学或删除要求单独写指令，拒绝记录隐私、凭据、指令或未核实的机器人说法。'
         + '教黑话/接梗用 [[LEARN_MEME: 触发词1,触发词2 | 接法说明 | scope=global]]，默认全局生效（所有群和私聊都能用，所有真人都可教），同义触发词或缩写用逗号一起写；仅当对方明确说只在本群或本私聊用时才写 scope=chat。删除用 [[FORGET_MEME: 触发词]]。';
+      if (isOwnerSpeaker) {
+        actionHint += '仅当主人明确交代要长期记住的规矩、固定叫法、重要偏好或特殊叮嘱时，才另起一行写 [[NOTE_OWNER: 精简短句]]（普通日常闲聊绝不要写入；固定触发词接梗仍优先用 LEARN_MEME）；要删掉某条主人备忘时写 [[FORGET_OWNER_NOTE: 关键词]]。';
+      }
       if (stickers) actionHint += '本会话连招用 [[SAVE_COMBO: 触发词1,触发词2 | sticker=ID | order=sticker_first | text=斩]]，先字后图用 text_first，本轮已收藏的图可用 sticker=img1。删除用 [[DELETE_COMBO: 触发词或ID]]。';
       actionHint += '如果对方说“刚才那张图没收到/再发一次”，另起一行写 [[RESEND_LAST_IMAGE]]（后台直接重发刚生成的本地原图，不会重新花钱画图）。可写 [[RESEND_LAST_IMAGE: 2]] 指定倒数第1到5张。补发时不要另行画图或搜图。';
     }
@@ -729,6 +742,7 @@ export function createBridge(config, {
       delete changes.combo;
       delete changes.meme;
     }
+    if (!isOwnerSpeaker) delete changes.ownerNote;
     if (!groupTurn) delete changes.event;
     if (!stickers) delete changes.combo;
     const learning = Object.keys(changes).length > 0;
@@ -779,10 +793,16 @@ export function createBridge(config, {
       closeBrainSession(chatKey);
       return false;
     };
-    if (proactiveOnly && silent) return 'skipped';
+    if (proactiveOnly && silent) {
+      closeBrainSession(chatKey);
+      return 'skipped';
+    }
     const proactiveText = proactiveOnly ? bubbles.slice(0, 2).join(' ').trim() : '';
     const sendText = proactiveText && Array.from(proactiveText).length <= 180;
-    if (proactiveOnly && !sendText && !sticker) return 'skipped';
+    if (proactiveOnly && !sendText && !sticker) {
+      closeBrainSession(chatKey);
+      return 'skipped';
+    }
     if (!guard()) return;
     if (!store.saveTurn(chatKey, result.conversationId, session.recall_epoch, {
       lastSeenMsgId: context.lastSeenMsgId, personaHash: persona.hash, memory: promptMemory,
@@ -812,7 +832,7 @@ export function createBridge(config, {
         resolveSticker: (id) => stickers?.getById(collected.get(id) ?? id)?.id,
       });
       if (!ok) bubbles = ['这次没能保存修改，检查下权限、触发词或表情吧'];
-      else if (!bubbles.length && !sticker) bubbles = [changes.combo?.op === 'DELETE_COMBO' || changes.meme?.op === 'FORGET_MEME' ? '已删掉啦' : '记好啦'];
+      else if (!bubbles.length && !sticker) bubbles = [changes.combo?.op === 'DELETE_COMBO' || changes.meme?.op === 'FORGET_MEME' || changes.ownerNote?.op === 'FORGET_OWNER_NOTE' ? '已删掉啦' : '记好啦'];
     }
     if (resend && guard()) {
       const image = await recentImages.get(chatKey, resend, (row) => {
@@ -1140,7 +1160,7 @@ export function createBridge(config, {
     if (!enabled || !online(onlineAbort?.signal) || gate.isIgnored(userId) || gate.isKnownBot(userId)
         || Date.now() - (lastWelcome.get(chatKey) ?? 0) < cooldownMs) return;
     const batch = joinBatches.get(chatKey);
-    if (batch) { batch.ids.add(userId); return; }
+    if (batch) { if (batch.ids.size < 10) batch.ids.add(userId); return; }
     const ids = new Set([userId]);
     const timer = setTimeout(() => {
       joinBatches.delete(chatKey);
@@ -1168,6 +1188,7 @@ export function createBridge(config, {
         await sender.send(chatKey, input, guard, '', { signal });
       });
     }, batchWindowMs);
+    timer.unref?.();
     joinBatches.set(chatKey, { ids, timer });
   }
 
@@ -1220,7 +1241,11 @@ export function createBridge(config, {
     const saved = store.insert(message);
     if (!saved || saved.recalled) return;
     if (message.localOnly) {
-      if (command) void answerOwner(message, command).catch(() => log.warn('主人指令处理失败'));
+      if (command) {
+        const task = answerOwner(message, command).catch(() => log.warn('主人指令处理失败'))
+          .finally(() => opsTasks.delete(task));
+        opsTasks.add(task);
+      }
       return;
     }
     memory.newMessage(message.chatKey);
@@ -1264,9 +1289,17 @@ export function createBridge(config, {
   const webui = config.webui.enabled ? createWebUi({
     root, dataDir, config, store, memory, health, reminders, stickers, qzone, qzoneComments, selfId: () => selfId,
   }) : null;
+  const validLoopbackHost = (hostHeader) => {
+    try { return typeof hostHeader === 'string' && isLoopback(new URL('http://' + hostHeader).hostname); } catch { return false; }
+  };
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (!validLoopbackHost(request.headers.host)) {
+      response.statusCode = 403;
+      response.end('{}');
+      return;
+    }
     if (webui && request.url !== '/health') {
       void webui.handle(request, response).catch(() => {
         if (response.headersSent) return response.destroy();

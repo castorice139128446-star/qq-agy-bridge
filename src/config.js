@@ -10,15 +10,20 @@ function ipv4ToMapped(ip) {
 
 export const isQqId = (value) => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
 export const isLoopback = (hostname) => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+const stripBrackets = (value) => value.replace(/^\[|\]$/gu, '');
 export const blockedHost = (hostname, extra = process.env.QQ_AGY_BLOCKED_HOSTS ?? '') => {
   if (typeof hostname !== 'string' || !hostname || !extra) return false;
-  const target = hostname.trim().toLowerCase();
+  const rawTarget = hostname.trim().toLowerCase();
+  const target = stripBrackets(rawTarget);
   const entries = String(extra).split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
   return entries.some((entry) => {
-    if (entry === target) return true;
+    if (entry === rawTarget || stripBrackets(entry) === target) return true;
     const mapped = ipv4ToMapped(entry);
-    if (mapped && mapped === target) return true;
-    try { return new URL('http://' + entry).hostname === target; } catch { return false; }
+    if (mapped && (mapped === rawTarget || stripBrackets(mapped) === target)) return true;
+    try {
+      const parsed = new URL('http://' + entry).hostname;
+      return parsed === rawTarget || stripBrackets(parsed) === target;
+    } catch { return false; }
   });
 };
 

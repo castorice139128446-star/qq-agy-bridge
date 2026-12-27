@@ -51,17 +51,23 @@ export class QqActions {
   async query(query, context) {
     if (!context.canSend()) return { error: 'QQ 连接尚未核验' };
     const { selfId, signal } = context;
+    const requester = isQqId(context.requesterId)
+      ? context.requesterId
+      : (typeof context.source === 'string' && context.source.startsWith('private:') ? context.source.slice('private:'.length) : '');
+    const isOwner = context.isOwner === true || (Boolean(requester) && this.gate.isOwner(requester));
     if (query.type === 'list') {
       const { friends, groups } = await this.directory(context, true);
       return {
-        friends: friends ? [...friends].filter(([qq]) => this.gate.allows('private:' + qq)).slice(0, 80)
+        friends: friends ? [...friends]
+          .filter(([qq]) => this.gate.allows('private:' + qq) && (isOwner || qq === requester || this.gate.isKnownBot(qq)))
+          .slice(0, 80)
           .map(([qq, item]) => ({ qq, name: this.clean(item.nickname, 40), remark: this.clean(item.remark, 40), isBot: this.gate.isKnownBot(qq) })) : null,
         groups: groups ? [...groups].filter(([id]) => this.gate.allows('group:' + id)).slice(0, 40)
           .map(([groupId, item]) => ({ groupId, name: this.clean(item.group_name, 40) })) : null,
       };
     }
     const target = this.target(query.chatKey, selfId);
-    if (!target) return { error: '无权读取该会话' };
+    if (!target || (target.scope === 'private' && !isOwner && target.id !== requester)) return { error: '无权读取该会话' };
     const count = this.settings.historyCount;
     const direct = target.scope === 'private';
     const result = await this.client.action(direct ? 'get_friend_msg_history' : 'get_group_msg_history',

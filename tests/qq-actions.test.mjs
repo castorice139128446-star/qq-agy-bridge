@@ -32,21 +32,43 @@ test('QQ 行动只解析独立行、按轮限额，并在正文剥离完整和�
   assert.throws(() => makeConfig({ trigger: { maxBotTurns: -1 } }), /maxBotTurns/u);
 });
 
-test('亲友跨聊读取 SnowLuma 远端历史也不能把主人运维请求及回报带回模型', async (t) => {
-  const config = makeConfig({ access: { allowAllPrivate: true, groupWhitelist: ['444'], ownerIds: ['12345'] } });
+test('亲友跨聊读取 SnowLuma 远端历史也不能把主人运维请求及回报带回模型，且非主人禁止读取他人私聊与枚举人类好友', async (t) => {
+  const config = makeConfig({
+    access: { allowAllPrivate: true, groupWhitelist: ['444'], ownerIds: ['12345'] },
+    trigger: { knownBotIds: ['22222'] },
+  });
   const store = new MemoryStore(':memory:');
   t.after(() => store.close());
   const gate = new TriggerGate(config, store);
   const qq = new QqActions(config, { gate, store, client: { async action(name) {
+    if (name === 'get_friend_list') return [
+      { user_id: 12345, nickname: '老大' },
+      { user_id: 22222, nickname: '同伴机器人' },
+      { user_id: 23456, nickname: '路人甲' },
+      { user_id: 34567, nickname: '路人乙' },
+    ];
+    if (name === 'get_group_list') return [{ group_id: 444, group_name: '测试群' }];
     const group = name === 'get_group_msg_history';
     return { messages: ['普通聊天', (group ? '[CQ:at,qq=10000]' : '') + '/agy 私密任务\n下一步', '【AGY运维】\n私密回报']
       .map((message, i) => ({ message_id: 900 + i, message, user_id: i === 2 ? 10000 : 12345,
         ...(group ? { group_id: 444 } : { target_id: i === 2 ? 12345 : 10000 }), time: 1800000000 + i })) };
   } } });
+  // 主人读取自己私聊和授权群时，仍过滤 /agy 运维内容
   for (const chatKey of ['private:12345', 'group:444']) {
-    const result = await qq.query({ type: 'read', chatKey }, { source: 'private:23456', selfId: '10000', canSend: () => true });
+    const result = await qq.query({ type: 'read', chatKey }, { source: 'private:12345', requesterId: '12345', isOwner: true, selfId: '10000', canSend: () => true });
     assert.deepEqual(result.history.map((item) => item.text), ['普通聊天']);
   }
+  // 非主人（23456）不能偷读主人私聊或其他人私聊，但可读授权群与自己的私聊
+  const nonOwnerCtx = { source: 'group:444', requesterId: '23456', isOwner: false, selfId: '10000', canSend: () => true };
+  assert.deepEqual(await qq.query({ type: 'read', chatKey: 'private:12345' }, nonOwnerCtx), { error: '无权读取该会话' });
+  assert.deepEqual(await qq.query({ type: 'read', chatKey: 'private:34567' }, nonOwnerCtx), { error: '无权读取该会话' });
+  assert.deepEqual((await qq.query({ type: 'read', chatKey: 'group:444' }, nonOwnerCtx)).history.map((i) => i.text), ['普通聊天']);
+  assert.equal((await qq.query({ type: 'read', chatKey: 'private:23456' }, nonOwnerCtx)).error, undefined);
+  // 非主人 LIST_QQ 只看到同伴机器人和自己，不暴露主人或其他人类好友；主人 LIST_QQ 可见全部授权好友
+  const nonOwnerList = await qq.query({ type: 'list' }, nonOwnerCtx);
+  assert.deepEqual(nonOwnerList.friends.map((f) => f.qq).sort(), ['22222', '23456']);
+  const ownerList = await qq.query({ type: 'list' }, { source: 'private:12345', requesterId: '12345', isOwner: true, selfId: '10000', canSend: () => true });
+  assert.deepEqual(ownerList.friends.map((f) => f.qq).sort(), ['12345', '22222', '23456', '34567']);
 });
 
 test('QQ 目录过滤授权范围，合并本地与远端历史并剥离撤回、控制标记和凭据', async (t) => {

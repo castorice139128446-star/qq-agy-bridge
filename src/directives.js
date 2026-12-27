@@ -45,15 +45,24 @@ function scanTextFileBlocks(text) {
 }
 
 // Keep literal examples out of every action parser, including multiline inline spans.
+// Unclosed fenced blocks extend to EOF, while a stray unclosed inline backtick is treated as plain text.
 function mapCode(text, replace) {
-  const runs = /\x60+|~{3,}/gu;
+  const marks = [...text.matchAll(/\x60+|~{3,}/gu)];
   let result = '', cursor = 0, opening;
-  for (const mark of text.matchAll(runs)) {
+  for (let i = 0; i < marks.length; i++) {
+    const mark = marks[i];
     const delimiter = mark[0];
     const start = mark.index;
     const fence = delimiter.length >= 3 && !text.slice(text.lastIndexOf('\n', start - 1) + 1, start).trim();
     if (!opening) {
       if (!fence && delimiter.startsWith('~')) continue;
+      if (!fence) {
+        let hasClose = false;
+        for (let j = i + 1; j < marks.length; j++) {
+          if (marks[j][0] === delimiter) { hasClose = true; break; }
+        }
+        if (!hasClose) continue;
+      }
       opening = { start, delimiter, fence };
     } else if (opening.fence
       ? fence && delimiter.startsWith(opening.delimiter) && /^[ \t]*(?:\r?\n|$)/u.test(text.slice(start + delimiter.length))
@@ -88,7 +97,7 @@ export function stripReplyDirectives(text, { stripQqLines = true } = {}) {
 function stripControls(text, stripQqLines) {
   if (stripQqLines) text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:LIST|READ|SEND|POKE)_QQ[^\r\n\u2028\u2029]*/gimu, '');
   text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:SET|CANCEL)_REMINDER[^\r\n\u2028\u2029]*/gimu, '');
-  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|DOWNLOAD_FILE|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
+  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE|DOWNLOAD_FILE|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
   let cursor = 0;
   let clean = '';
   for (const [index, mark] of marks.entries()) {
@@ -338,7 +347,7 @@ export function validWords(list, max) {
 export function parseLearningDirectives(text) {
   const result = {};
   for (const line of directiveLines(text)) {
-    const match = /^\[\[(SAVE_COMBO|DELETE_COMBO|LEARN_MEME|FORGET_MEME|NOTE_EVENT):\s*([^\[\]\uFFFC]+)\]\]$/iu.exec(line);
+    const match = /^\[\[(SAVE_COMBO|DELETE_COMBO|LEARN_MEME|FORGET_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE):\s*([^\[\]\uFFFC]+)\]\]$/iu.exec(line);
     if (!match) continue;
     const op = match[1].toUpperCase();
     const fields = match[2].split('|').map((part) => part.trim());
@@ -367,6 +376,10 @@ export function parseLearningDirectives(text) {
       if (hours && validLessonText(first, 60) && validWords(keywords, 8)) {
         result.event ??= { op, title: first, keywords, hours: Math.min(72, Math.max(6, Number(hours[1]))) };
       }
+    } else if (op === 'NOTE_OWNER' && fields.length === 1 && validLessonText(first, 120)) {
+      result.ownerNote ??= { op, text: first };
+    } else if (op === 'FORGET_OWNER_NOTE' && fields.length === 1 && validLessonText(first, 60)) {
+      result.ownerNote ??= { op, target: first };
     }
   }
   return result;

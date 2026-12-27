@@ -75,6 +75,7 @@ export async function withPublicResponse(value, consume, {
     signal.throwIfAborted();
     if (!url || !enforceUrl(url)) throw new Error('网页地址不允许');
     const host = url.hostname.replace(/^\[|\]$/gu, '');
+    if (blockedHost(host)) throw new Error('拒绝访问非公网地址');
     const family = isIP(host);
     const addresses = family ? [{ address: host, family }] : await abortable(resolveHost(host, { all: true, order: 'verbatim' }), signal);
     // The proxy may synthesize IPv4 DNS answers. The exception applies only to qualified external names.

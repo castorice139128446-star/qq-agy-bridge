@@ -34,6 +34,10 @@ function validEvent(row) {
     && row.expiresAt - row.createdAt >= 6 * hour && row.expiresAt - row.createdAt <= 72 * hour;
 }
 
+function validOwnerNote(row) {
+  return id(row.id) && isQqId(row.creatorId) && validLessonText(row.text, 120) && stamp(row.updatedAt);
+}
+
 function activeEvents(rows, now) {
   const counts = new Map();
   return rows.filter(({ chatKey, expiresAt, createdAt }) => {
@@ -50,6 +54,7 @@ export class ChatLessons {
     this.combos = new LocalList(dataDir, 'stickers/combos.json', 60, validCombo, log);
     this.memes = new LocalList(dataDir, 'memes.json', 120, validMeme, log);
     this.events = new LocalList(dataDir, 'group-events.json', 50, validEvent, log);
+    this.ownerNotes = new LocalList(dataDir, 'owner-notes.json', 20, validOwnerNote, log);
     this.prune();
   }
 
@@ -59,24 +64,34 @@ export class ChatLessons {
     return rows;
   }
 
-  context(chatKey, focus, hasSticker) {
+  context(chatKey, focus, hasSticker, { ownerIds = [] } = {}) {
     const text = normalize(focus);
     const match = (word) => text.includes(normalize(word));
-    const ranked = (rows, hit, time) => rows.sort((a, b) => Number(hit(b)) - Number(hit(a)) || b[time] - a[time]).slice(0, 12);
+    const ownerSet = new Set(ownerIds);
+    const byRank = (hit, time) => (a, b) => Number(hit(b)) - Number(hit(a)) || b[time] - a[time];
+    const ranked = (rows, hit, time) => rows.sort(byRank(hit, time)).slice(0, 12);
     const combos = ranked(this.combos.rows.filter((row) => row.chatKey === chatKey && hasSticker?.(row.stickerId)),
       (row) => row.triggers.some(match), 'createdAt').map(({ triggers, order, stickerId, text }) =>
       triggers.join(',') + ' -> [' + (order === 'sticker_first' ? '先图后字' : '先字后图') + '] ' + stickerId + ' + ' + text);
-    const local = new Set(this.memes.rows.filter((row) => row.scope === chatKey)
+    const localRows = this.memes.rows.filter((row) => row.scope === chatKey);
+    const local = new Set(localRows.flatMap((row) => memeTriggers(row).map(normalize)));
+    const localOwner = new Set(localRows.filter((row) => ownerSet.has(row.creatorId))
       .flatMap((row) => memeTriggers(row).map(normalize)));
-    const visible = this.memes.rows.filter((row) => row.scope === chatKey
-      || (row.scope === 'global' && memeTriggers(row).some((word) => !local.has(normalize(word)))));
-    const memes = ranked(visible, (row) => memeTriggers(row).some(match), 'updatedAt')
+    const isOwnerGlobal = (row) => row.scope === 'global' && ownerSet.has(row.creatorId);
+    const memeHit = (row) => memeTriggers(row).some(match);
+    // Owner-taught global memes stay pinned in every turn and cannot be shadowed by a non-owner local meme.
+    const pinnedMemes = this.memes.rows.filter((row) => isOwnerGlobal(row)
+      && memeTriggers(row).some((word) => !localOwner.has(normalize(word)))).sort(byRank(memeHit, 'updatedAt'));
+    const regularVisible = this.memes.rows.filter((row) => !isOwnerGlobal(row)
+      && (row.scope === chatKey || (row.scope === 'global' && memeTriggers(row).some((word) => !local.has(normalize(word))))));
+    const memes = [...pinnedMemes, ...ranked(regularVisible, memeHit, 'updatedAt')]
       .map(({ trigger, reply }) => ({ trigger, reply }));
     const events = this.prune().filter((row) => row.chatKey === chatKey).map(({ title, keywords }) => ({ title, keywords }));
-    return { combos, memes, events };
+    const ownerNotes = this.ownerNotes.rows.map(({ text }) => text);
+    return { combos, memes, events, ...(ownerNotes.length ? { ownerNotes } : {}) };
   }
 
-  apply({ combo, meme, event }, { chatKey, userId, owner, resolveSticker }) {
+  apply({ combo, meme, event, ownerNote }, { chatKey, userId, owner, resolveSticker }) {
     if (!chat(chatKey) || !isQqId(userId)) return false;
     const now = this.now();
     const editable = (row) => owner || row.creatorId === userId;
@@ -124,8 +139,25 @@ export class ChatLessons {
       if (!validEvent(row)) return false;
       operations.push([this.events, activeEvents([row, ...prior], now)]);
     }
+    if (ownerNote) {
+      if (!owner) return false;
+      const remove = ownerNote.op === 'FORGET_OWNER_NOTE';
+      if (remove) {
+        const key = normalize(ownerNote.target);
+        const exact = this.ownerNotes.rows.filter((row) => row.id === ownerNote.target || normalize(row.text) === key);
+        const matches = exact.length ? exact : this.ownerNotes.rows.filter((row) => normalize(row.text).includes(key));
+        if (matches.length !== 1) return false;
+        operations.push([this.ownerNotes, this.ownerNotes.rows.filter((row) => row !== matches[0])]);
+      } else {
+        const key = normalize(ownerNote.text);
+        const prior = this.ownerNotes.rows.find((row) => normalize(row.text) === key);
+        const next = this.ownerNotes.rows.filter((row) => row !== prior);
+        next.unshift({ id: prior?.id ?? randomUUID(), creatorId: userId, text: ownerNote.text, updatedAt: now });
+        operations.push([this.ownerNotes, next]);
+      }
+    }
     // Full lists reject new entries rather than evicting another chat's records.
-    return operations.every(([list, rows]) => rows.length <= list.limit && rows.every(list.valid))
+    return operations.every(([list, rows]) => !list.disabled && rows.length <= list.limit && rows.every(list.valid))
       && operations.every(([list, rows]) => list.save(rows));
   }
 }
