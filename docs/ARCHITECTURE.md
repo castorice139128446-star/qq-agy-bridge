@@ -37,7 +37,7 @@ flowchart LR
     DIR["directives.js + stickers.parseStickerReply"]
     QQA["qq-actions.js (LIST/READ/SEND/POKE)"]
     STK["stickers.js (表情包库)"]
-    IMG["image-gen.js (Codex / 中转绘图)"]
+    IMG["image-gen.js (agy Nano Banana / Codex / 中转绘图)"]
     SRCH["image-search.js (Pixiv/Danbooru/Bing)"]
     FILE["file-transfer.js (文件下载/文本文件/闪传)"]
     REC["recent-images.js (30分钟补发缓存)"]
@@ -121,7 +121,7 @@ flowchart LR
 | **协议与触发调度** | `src/onebot.js`, `src/trigger.js`, `src/private-catchup.js`, `src/group-proactive.js`, `src/owner-commands.js`, `src/qq-actions.js` | OneBot v11 WS/HTTP 适配（含 SnowLuma 兼容）、`SendQueue` 限流与超时自查恢复、防刷屏与多段消息防抖合并（`BurstQueue`）、离线私聊补回、群巡检、主人 `/状态`/`/记忆`/`/agy` 调度、跨会话查询/发送 |
 | **AI 大脑与沙箱** | `src/brain/agy.js`, `src/media-policy.js` | 隔离 `agy-profile` 与 `PreToolUse` 钩子校验、常驻 `stream-json` 进程池（LRU + 优先级排队）、配额冷却探测、OpenAI 兼容多模态降级；严格约束 `read_file`/`view_file` 仅限 `mediaDir` |
 | **三层记忆与知识** | `src/memory/store.js`, `src/memory/manager.js`, `src/chat-lessons.js`, `src/stickers.js`, `scripts/import-sticker-pack.mjs` | `node:sqlite` WAL + FTS5（汉字 2-gram）消息台账与撤回代纪（`recall_epoch`）；L1 近期+检索 / L2 每日日记 / L3 群与用户 Markdown 画像；用户教学连招/梗/群事件；表情包库（MD5 去重、受保护包与 LRU 淘汰） |
-| **媒体与异步管线** | `src/media.js`, `src/media-download.js`, `src/slice-media.py`, `src/image-search.js`, `src/image-gen.js`, `src/file-transfer.js` | 全局并发限流（图片=3/视频=1/ffmpeg=1/Pillow=1）、逐跳 DNS 公网校验与 IP 固定防 SSRF、卡片/B站/合并转发解析、Pillow 动图抽帧与长图重叠切片、多源搜图（Pixiv/Danbooru/Bing）、绘图队列（Codex/Relay）、流式文件传输 |
+| **媒体与异步管线** | `src/media.js`, `src/media-download.js`, `src/slice-media.py`, `src/image-search.js`, `src/image-gen.js`, `src/file-transfer.js` | 全局并发限流（图片=3/视频=1/ffmpeg=1/Pillow=1）、逐跳 DNS 公网校验与 IP 固定防 SSRF、卡片/B站/合并转发解析、Pillow 动图抽帧与长图重叠切片、多源搜图（Pixiv/Danbooru/Bing）、绘图队列（agy Nano Banana / Codex / Relay）、流式文件传输 |
 | **定时、空间与运维** | `src/reminders.js`, `src/qzone.js`, `src/qzone-feeds.js`, `src/qzone-comments.js`, `src/webui-api.js`, `src/webui/*`, `deploy/linux/hakimi-ops-server.mjs` | 上海时区定时提醒、14:30 QQ 空间日更与每小时互动巡检、零框架本地控制台（`127.0.0.1:3199`）、独立 `/agy` 运维守护进程（`127.0.0.1:3212`） |
 
 ---
