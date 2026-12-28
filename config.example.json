@@ -80,8 +80,9 @@
     "timeoutMs": 30000
   },
   "imageGen": {
-    "_comment": "后台绘图。云服务器若未安装 Codex CLI，请将 codex.enabled 设为 false，并在 relay 中配置绘图 API 中转地址与密钥。",
+    "_comment": "后台绘图。优先顺序：agy（Antigravity 内置 Nano Banana）-> codex -> relay 中转兜底。按需开启对应渠道即可。",
     "enabled": true, "maxQueued": 4, "maxPerHourPerChat": 6, "keepFiles": 30,
+    "agy": { "enabled": false, "model": "gemini-helium-low", "timeoutMs": 120000, "cooldownMs": 900000 },
     "codex": { "enabled": true, "bin": "codex", "timeoutMs": 300000, "cooldownMs": 900000 },
     "relay": { "baseUrl": "", "apiKey": "", "model": "gpt-image-2.5-flare", "timeoutMs": 900000, "downloadTimeoutMs": 180000 }
   },

@@ -174,6 +174,12 @@ export function makeConfig(overrides = {}) {
   int(imageGen.maxQueued, 'imageGen.maxQueued', 0, 32);
   int(imageGen.maxPerHourPerChat, 'imageGen.maxPerHourPerChat', 1, 60);
   int(imageGen.keepFiles, 'imageGen.keepFiles', 1, 200);
+  if (typeof imageGen.agy?.enabled !== 'boolean' || typeof imageGen.agy?.model !== 'string'
+    || !imageGen.agy.model.trim() || /[\x00-\x1f\x7f]/u.test(imageGen.agy.model)) {
+    throw new Error('imageGen.agy 配置无效');
+  }
+  int(imageGen.agy.timeoutMs, 'imageGen.agy.timeoutMs', 1000, 900000);
+  int(imageGen.agy.cooldownMs, 'imageGen.agy.cooldownMs', 1, 3600000);
   int(imageGen.codex.timeoutMs, 'imageGen.codex.timeoutMs', 1, 900000);
   int(imageGen.codex.cooldownMs, 'imageGen.codex.cooldownMs', 1, 3600000);
   int(imageGen.relay.timeoutMs, 'imageGen.relay.timeoutMs', 1, 1800000);

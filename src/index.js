@@ -96,7 +96,7 @@ export function createBridge(config, {
   const joinBatches = new Map();
   const lastWelcome = new Map();
   const stickers = config.stickers.enabled ? new StickerStore(dataDir, { ...config.stickers, log }) : null;
-  const imageGen = new ImageGenerator(config.imageGen, dataDir, { log, ...imageOptions });
+  const imageGen = new ImageGenerator(config.imageGen, dataDir, { agyBin: config.brain.agyBin, root, log, ...imageOptions });
   const imageSearcher = new ImageSearcher(config.imageSearch, dataDir, { log, ...imageSearchOptions });
   const lessons = new ChatLessons(dataDir, { now: gate.now, log });
   const recentImages = new RecentImages(dataDir, { now: gate.now, log });

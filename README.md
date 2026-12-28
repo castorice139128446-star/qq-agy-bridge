@@ -38,7 +38,7 @@
 - **社交扩展能力**：
   - 真人可教全局/本群接梗词典（`LEARN_MEME`，主人教的全局梗永久置顶常驻不被挤出或群友局部梗覆盖）、主人跨会话常驻备忘（`NOTE_OWNER` / `FORGET_OWNER_NOTE`）、表情+文字连招（`SAVE_COMBO`）、群短期事件备忘（`NOTE_EVENT`）。
   - 全网搜图（Pixiv 免会员热门分层搜索 + 翻页 + 同画师 + 引用升级无损原图 / Danbooru / Bing）。
-  - AI 绘图（中转 API / Codex CLI + `data/self-refs/` 形象参考图 `ref=self` + 本地补发原图）。
+  - AI 绘图（支持优先走 `agy` 内置 Nano Banana 快速生图 + Codex CLI + 中转 API 自动降级兜底，支持 `data/self-refs/` 形象参考图 `ref=self` 与本地补发原图）。
   - 本地表情包收藏（MD5 去重、受保护包与批量导入脚本 `scripts/import-sticker-pack.mjs`）、定时提醒、公开文件下载与 QQ 闪传。
   - QQ 空间自动日更（支持配图与防重发锁）+ 好友动态定时巡检点赞评论。
 - **内置本地 WebUI 控制台**：仅监听 `127.0.0.1:3199`（64 位令牌认证），在线管理人设、好友/群画像、日记、空间记录、表情包、定时提醒与运行日志。
@@ -222,6 +222,7 @@ sudo -u hakimi nano /opt/qq-agy-bridge/config.json
   },
   "imageGen": {
     "enabled": true,
+    "agy": { "enabled": true, "model": "gemini-helium-low", "timeoutMs": 120000, "cooldownMs": 900000 },
     "codex": { "enabled": false, "bin": "codex", "timeoutMs": 300000, "cooldownMs": 900000 },
     "relay": {
       "baseUrl": "https://你的绘图API中转地址/v1",
@@ -243,7 +244,7 @@ sudo -u hakimi nano /opt/qq-agy-bridge/config.json
 #### 关键项说明
 - **`brain.chat / deep / summarizer` 模型名**：可先在服务器上运行 `sudo -u hakimi agy models` 查看当前账号可用模型 ID 并按需填写（2 核 4G 建议保持 `maxWorkers: 2`、`maxIdleWorkers: 1` 控内存）。
 - **`brain.openaiFallback`（强烈推荐开启）**：当 `agy` 周额度用完或 Google 账号临时触发风控验证时自动无缝兜底，且支持多模态直传本轮图片/视频截图；待主账号恢复后自动切回 `agy`。
-- **`imageGen.codex.enabled`**：云服务器上一般未安装 Codex CLI，直接设为 `false` 并配置 `imageGen.relay` 即可走中转画图；若不需要绘图，把 `imageGen.enabled` 设为 `false`。
+- **`imageGen.agy / codex / relay`**：支持按 **`agy`（Antigravity 内置 Nano Banana） → `codex` → `relay` 中转** 自动顺序降级。开启 `imageGen.agy.enabled: true` 可优先走 `agy` 会员内置 Nano Banana 快速出图，限额或失败时自动冷却并切换 `relay` 中转兜底；不需要绘图可将 `imageGen.enabled` 设为 `false`。
 - **国内服务器独立代理**：只需编辑 `/etc/hakimi/proxy.env` 取消注释 `AGY_PROXY_URL=http://你的代理:端口` 并重启 `hakimi-bridge`。该代理**仅注入 `agy` 子进程**，Linux QQ、SnowLuma 和桥接本身全部保持直连。
 - **`qzoneDaily.topics`（可选）**：填写希望机器人偏好的游戏或兴趣话题列表（如 `["原神", "星穹铁道", "无畏契约"]`），会自动用于空间日更选题和群热点事件记录；留空 `[]` 则完全按人设与日常自由发挥。
 - **可选 `/agy` 远程运维**：如需在 QQ 里发 `/agy <指令>` 远程维护服务器，可配置 `agyOps` 并托管 `deploy/linux/hakimi-ops-server.mjs`。
@@ -350,10 +351,10 @@ qq-agy-bridge/
 ├── scripts/
 │   └── import-sticker-pack.mjs       # 本地表情包批量导入工具
 ├── src/                              # 桥接核心源码（零 npm 依赖）
-└── tests/                            # 27 个测试文件，410 项零依赖原生测试
+└── tests/                            # 27 个测试文件，412 项零依赖原生测试
 ```
 
-运行全部 410 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
+运行全部 412 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
 
 ```bash
 npm test

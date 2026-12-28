@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { replyBubbles } from '../src/brain/agy.js';
 import { makeConfig, makeLogger } from '../src/config.js';
 import { parseImageDirective, stripReplyDirectives } from '../src/directives.js';
-import { cooldownDelay, hasSelfRefImages, ImageGenerator, isGeneratedPng, maxGeneratedImageBytes, runCodex } from '../src/image-gen.js';
+import { cooldownDelay, hasSelfRefImages, ImageGenerator, isGeneratedPng, maxGeneratedImageBytes, runAgyImage, runCodex } from '../src/image-gen.js';
 import { maxImageBytes, mediaDirectory } from '../src/media.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAA8CAIAAACb22+3AAAAXklEQVR4nO3NMQGAMADEwBL/nmF+A+lAzsA977mDS+8p1uBVq1iDV61iDV61ijV41SrW4FWrWINXrWINXrWKNXjVKtbgVatYg1etYg1etYo1eNUq1uBVq1iDV52fxx8CngF3dwtkDQAAAABJRU5ErkJggg==', 'base64');
@@ -452,4 +452,141 @@ test('codex.enabled 为 false 时跳过 Codex 直接走中转且不输出 Codex 
   assert.equal(relayCalls, 1);
   assert.equal(generator.health().relayOk, 1);
   assert.deepEqual(warns, []);
+});
+
+test('启用 imageGen.agy 时优先走 Nano Banana，安全暂存最多三张参考图、校验产物并清理临时 brain 目录', async (t) => {
+  const calls = [];
+  const convId = 'conv-nano-banana-001';
+  const { generator, directory } = await engine(t, {
+    agy: { enabled: true, model: 'gemini-helium-low', timeoutMs: 30000, cooldownMs: 60000 },
+    codex: { enabled: false },
+    relay,
+  }, {
+    agyRuntime: { bin: 'mock-agy', profile: join(tmpdir(), 'unused-placeholder'), env: { ...process.env } },
+    agyRun: async (cmd) => {
+      calls.push(cmd);
+      const profile = join(directory, 'agy-profile');
+      const brainDir = join(profile, '.gemini', 'antigravity-cli', 'brain', convId);
+      await mkdir(brainDir, { recursive: true });
+      await writeFile(join(brainDir, 'qq_generated_123.png'), png);
+      return { code: 0, conversationId: convId, generated: true, ok: true, safety: false, quota: false, auth: false, diagnostics: '' };
+    },
+  });
+  const profile = join(directory, 'agy-profile');
+  await mkdir(profile, { recursive: true });
+  generator.agyRuntime = { bin: 'mock-agy', profile, env: { ...process.env, USERPROFILE: profile } };
+
+  const selfDir = join(directory, 'self-refs');
+  await mkdir(selfDir, { recursive: true });
+  await writeFile(join(selfDir, '01.png'), png);
+  await writeFile(join(selfDir, '02.png'), png);
+  const mediaDir = mediaDirectory(directory);
+  const e1 = join(mediaDir, 'u1.png');
+  const e2 = join(mediaDir, 'u2.png');
+  const e3 = join(mediaDir, 'u3.png');
+  await Promise.all([writeFile(e1, png), writeFile(e2, png), writeFile(e3, png)]);
+
+  const picture = await generator.enqueue('group:1', {
+    prompt: '手持奶茶站在晚霞街头',
+    orientation: 'portrait',
+    refs: ['self', 'img1', 'img2', 'img3'],
+  }, { originals: new Map([['img1', e1], ['img2', e2], ['img3', e3]]) });
+  assert(picture);
+  assert.equal(generator.health().agyOk, 1);
+  assert.equal(generator.health().relayOk, 0);
+  assert.equal(calls.length, 1);
+  assert(calls[0].args.includes('qq-bridge-image'));
+  assert(calls[0].args.includes('--sandbox'));
+  assert(calls[0].args.includes('--mode'));
+  assert(calls[0].args.includes('plan'));
+  assert.match(calls[0].prompt, /AspectRatio="3:4"/u);
+  const stagedMatches = calls[0].prompt.match(/(?:char|edit)-ref-\d+\.png/gu) ?? [];
+  const uniqueStaged = [...new Set(stagedMatches)];
+  assert.equal(uniqueStaged.length, 3, 'ImagePaths 参考图应安全裁剪至最多 3 张');
+  assert(uniqueStaged.includes('char-ref-1.png'));
+  assert(uniqueStaged.includes('edit-ref-1.png'));
+  assert(uniqueStaged.includes('edit-ref-2.png'));
+
+  // 专属画图代理已落盘且仅含 generate_image，临时 brain 会话目录已清理
+  const agentMd = await readFile(join(profile, '.gemini', 'config', 'agents', 'qq-bridge-image.md'), 'utf8');
+  assert.match(agentMd, /tools: \[generate_image\]/u);
+  assert.match(agentMd, /commandExecutionPolicy: 'off'/u);
+  await assert.rejects(lstat(join(profile, '.gemini', 'antigravity-cli', 'brain', convId)), { code: 'ENOENT' });
+  await picture.release();
+});
+
+test('imageGen.agy 额度受限或安全拦截时自动冷却并无缝回退中转，冷却期满自动恢复，且配置严格校验', async (t) => {
+  let now = 1_000_000;
+  let agyCalls = 0;
+  let relayCalls = 0;
+  const warns = [];
+  const { generator, directory } = await engine(t, {
+    agy: { enabled: true, model: 'gemini-helium-low', timeoutMs: 30000, cooldownMs: 60000 },
+    codex: { enabled: false },
+    relay,
+  }, {
+    now: () => now,
+    log: { info() {}, warn: (msg) => warns.push(msg) },
+    agyRun: async () => {
+      agyCalls++;
+      if (agyCalls === 1) {
+        return { code: 1, conversationId: '', generated: false, ok: false, safety: false, quota: true, auth: false, diagnostics: '429 quota exceeded retry after 30 seconds' };
+      }
+      const convId = 'conv-recovered-002';
+      const brainDir = join(directory, 'agy-profile', '.gemini', 'antigravity-cli', 'brain', convId);
+      await mkdir(brainDir, { recursive: true });
+      await writeFile(join(brainDir, 'ok.png'), png);
+      return { code: 0, conversationId: convId, generated: true, ok: true, safety: false, quota: false, auth: false, diagnostics: '' };
+    },
+    relayFetch: async () => { relayCalls++; return json({ b64_json: png.toString('base64') }); },
+  });
+  const profile = join(directory, 'agy-profile');
+  await mkdir(profile, { recursive: true });
+  generator.agyRuntime = { bin: 'mock-agy', profile, env: { ...process.env, USERPROFILE: profile } };
+
+  // 1) 首次 agy 报 429 -> 自动转中转成功并进入 30s 冷却
+  const first = await generator.enqueue('group:1', draw);
+  assert(first);
+  await first.release();
+  assert.equal(agyCalls, 1);
+  assert.equal(relayCalls, 1);
+  assert.equal(generator.health().agyCooldownUntil, now + 30000);
+  assert.match(warns[0], /Nano Banana \(agy\) 绘图未完成，转用中转服务（额度受限）/u);
+
+  // 2) 冷却期内直接走中转不重复撞 agy
+  const second = await generator.enqueue('group:1', draw);
+  assert(second);
+  await second.release();
+  assert.equal(agyCalls, 1);
+  assert.equal(relayCalls, 2);
+
+  // 3) 冷却到期后自动恢复优先走 Nano Banana (agy)
+  now += 30001;
+  const third = await generator.enqueue('group:1', draw);
+  assert(third);
+  await third.release();
+  assert.equal(agyCalls, 2);
+  assert.equal(relayCalls, 2);
+  assert.equal(generator.health().agyOk, 1);
+  assert.equal(generator.health().agyCooldownUntil, 0);
+
+  // 4) runAgyImage 流式审计拦截非许可工具调用
+  const unsafeScript = `
+    process.stdin.once('data', () => {
+      console.log(JSON.stringify({ event: 'init', conversation_id: 'unsafe-conv' }));
+      console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', tool_name: 'run_command' } }));
+    });
+  `;
+  const unsafeRes = await runAgyImage({
+    bin: process.execPath, args: ['-e', unsafeScript],
+    input: '{"event":"user","message":{"content":"hi"}}\n',
+    cwd: directory, env: process.env, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(unsafeRes.safety, true);
+  assert.equal(unsafeRes.ok, false);
+
+  // 5) 配置校验
+  assert.throws(() => makeConfig({ imageGen: { agy: { model: '  ' } } }), /imageGen\.agy/u);
+  assert.throws(() => makeConfig({ imageGen: { agy: { timeoutMs: 500 } } }), /imageGen\.agy\.timeoutMs/u);
+  assert.throws(() => makeConfig({ imageGen: { agy: { cooldownMs: 0 } } }), /imageGen\.agy\.cooldownMs/u);
 });
