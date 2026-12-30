@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { blockedHost, makeConfig } from '../src/config.js';
 import { readablePage } from '../src/media.js';
 import { withPublicResponse } from '../src/media-download.js';
-import { buildFallbackContent, replyBubbles } from '../src/brain/agy.js';
+import { AgyBrain, buildFallbackContent, replyBubbles } from '../src/brain/agy.js';
 import { parseLearningDirectives, parseReactDirective, stripReplyDirectives } from '../src/directives.js';
 import { MemoryStore } from '../src/memory/store.js';
 import { requestAgyOps } from '../src/owner-commands.js';
@@ -217,4 +218,127 @@ test('未闭合单个行内反引号不吞后续指令，非字符串 JSON 数�
   assert.deepEqual(replyBubbles('```json\n[{"id":1}]\n```'), ['```json\n[{"id":1}]\n```']);
   assert.deepEqual(replyBubbles('["第一句","第二句"]'), ['第一句', '第二句']);
   assert.deepEqual(replyBubbles('[]'), []);
+});
+
+test('写文件/写代码类请求放宽单轮超时至 5 分钟并提升备用模型 max_tokens，普通闲聊保持默认', async (t) => {
+  const { dir, cleanup } = tempDir(t);
+  let agyBrain;
+  let bridge;
+  let onebotServer;
+  const sockets = new Set();
+  t.after(async () => {
+    await bridge?.stop();
+    await agyBrain?.stop();
+    for (const socket of sockets) socket.destroy();
+    onebotServer?.closeAllConnections?.();
+    if (onebotServer?.listening) await new Promise((done) => onebotServer.close(done));
+    cleanup();
+  });
+
+  // 1) AgyBrain 透传 timeoutMs，并在长输出轮次将 openaiFallback max_tokens 提升至 8192
+  const fallbackBodies = [];
+  const workerTimeouts = [];
+  const brainCfg = makeConfig({
+    brain: {
+      chat: { timeoutMs: 60000 },
+      openaiFallback: { enabled: true, baseUrl: 'https://fallback.example/v1', apiKey: 'test-key', model: 'mock-model' },
+    },
+  }).brain;
+  agyBrain = new AgyBrain(brainCfg, join(dir, 'brain-data'), {
+    log: { info() {}, warn() {}, error() {} },
+    request: async (_url, init) => {
+      fallbackBodies.push(JSON.parse(init.body));
+      return Response.json({ choices: [{ message: { content: 'fallback ok' } }] });
+    },
+  });
+  agyBrain.policy = Promise.resolve();
+  agyBrain.acquire = async () => ({
+    conversationId: 'conv-1',
+    failure: null,
+    async run(_prompt, timeout) {
+      workerTimeouts.push(timeout);
+      return { text: 'worker ok', conversationId: 'conv-1' };
+    },
+    async close() {},
+  });
+
+  await agyBrain.run('chat', '普通消息', { fullPrompt: '普通消息' });
+  await agyBrain.run('chat', '写个网页', { fullPrompt: '写个网页', timeoutMs: 300000 });
+  assert.deepEqual(workerTimeouts, [60000, 300000]);
+
+  agyBrain.quotaCooldownUntil.set('chat', Date.now() + 60000);
+  await agyBrain.run('chat', '普通消息', { fullPrompt: '普通消息' });
+  await agyBrain.run('chat', '写个网页', { fullPrompt: '写个网页', timeoutMs: 300000 });
+  assert.deepEqual(fallbackBodies.map((b) => b.max_tokens), [2048, 8192]);
+
+  // 2) Bridge 遇到写文件意图传 timeoutMs=300000，普通聊天不传 timeoutMs
+  const brainCalls = [];
+  onebotServer = http.createServer((req, res) => {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/get_login_info') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '吉米奈' } }));
+    else if (req.url === '/get_status') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }));
+    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
+  });
+  onebotServer.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (data) => { if ((data[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0])); });
+  });
+  await new Promise((done) => onebotServer.listen(0, '127.0.0.1', done));
+  const mockPort = onebotServer.address().port;
+
+  const config = makeConfig({
+    healthPort: 0,
+    bot: { selfId: '10000' },
+    onebot: { wsUrl: `ws://127.0.0.1:${mockPort}`, httpUrl: `http://127.0.0.1:${mockPort}` },
+    access: { ownerIds: ['20001'], privateWhitelist: ['20001'] },
+    trigger: { burstDebounceMs: 10, cooldownMs: 0 },
+    rateLimit: { minDelayMs: 0, maxDelayMs: 0 },
+    fileTransfer: { enabled: true },
+    presence: { enabled: false },
+    webui: { enabled: false },
+    qzoneDaily: { enabled: false },
+    qzoneComments: { enabled: false },
+    groupProactive: { enabled: false },
+    privateCatchup: { enabled: false },
+    reminders: { enabled: false },
+  });
+  bridge = createBridge(config, {
+    root: process.cwd(),
+    dataDir: join(dir, 'bridge-data'),
+    brain: {
+      policyHealth: () => ({ policyReady: true }),
+      warmup() {},
+      closeSession() {},
+      stop: async () => {},
+      async run(tier, prompt, options) {
+        brainCalls.push({ tier, prompt, options });
+        return { text: '好的', conversationId: 'conv-bridge' };
+      },
+    },
+    log: { info() {}, warn() {}, error() {} },
+  });
+  await bridge.start();
+  for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(bridge.health().onebot.ready, true);
+
+  const pushPrivate = (msgId, text) => bridge.client.onEvent({
+    post_type: 'message', message_type: 'private', sub_type: 'friend',
+    self_id: 10000, user_id: 20001, message_id: msgId, time: Math.floor(Date.now() / 1000),
+    sender: { nickname: '测试主人' }, message: [{ type: 'text', data: { text } }],
+  });
+
+  pushPrivate(101, '用html画个鹈鹕骑自行车，给我文件');
+  for (let i = 0; i < 120 && brainCalls.length < 1; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(brainCalls.length, 1);
+  assert.equal(brainCalls[0].options.timeoutMs, 300000);
+
+  pushPrivate(102, '今天中午吃什么呀');
+  for (let i = 0; i < 120 && brainCalls.length < 2; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(brainCalls.length, 2);
+  assert.equal(brainCalls[1].options.timeoutMs, undefined);
 });

@@ -6,6 +6,63 @@ function cleanFaceLabel(value) {
   return value.replace(/[\x00-\x1f\x7f]/gu, ' ').trim().replace(/^\[|\]$/gu, '').replace(/^\/+/u, '').trim().slice(0, 24);
 }
 
+const qqFaceIdsByName = (() => {
+  const map = new Map();
+  for (const [id, name] of Object.entries(qqFaceNames)) {
+    if (!/^\d{1,6}$/u.test(id)) continue;
+    const key = name.toLowerCase();
+    if (!map.has(key)) map.set(key, id);
+  }
+  for (const [alias, id] of [['狗头', '179'], ['强', '76'], ['弱', '77'], ['大拇指', '76'], ['滑稽', '178']]) {
+    if (!map.has(alias)) map.set(alias, id);
+  }
+  return map;
+})();
+
+export function lookupQqFaceId(label) {
+  if (typeof label !== 'string') return '';
+  const trimmed = label.trim();
+  if (!trimmed || trimmed.length > 24) return '';
+  if (/^#\d{1,6}$/u.test(trimmed)) {
+    const id = trimmed.slice(1);
+    return Object.hasOwn(qqFaceNames, id) ? id : '';
+  }
+  return qqFaceIdsByName.get(trimmed.toLowerCase()) ?? '';
+}
+
+export function splitTextWithQqFaces(text) {
+  if (typeof text !== 'string' || !text.includes('[表情:')) return [{ type: 'text', data: { text: String(text ?? '') } }];
+  // Keep fenced code blocks untouched so code examples are never turned into QQ face segments.
+  const fenceRe = /(`{3,}|~{3,})[\s\S]*?(?:\r?\n\1(?=[ \t]*(?:\r?\n|$))|$)/gu;
+  const parts = [];
+  const pushText = (chunk) => {
+    if (!chunk) return;
+    const prev = parts.at(-1);
+    if (prev?.type === 'text') prev.data.text += chunk;
+    else parts.push({ type: 'text', data: { text: chunk } });
+  };
+  const parsePlain = (segment) => {
+    const faceRe = /\[表情:([^\[\]\r\n]{1,24})\]/gu;
+    let cursor = 0;
+    for (const match of segment.matchAll(faceRe)) {
+      const id = lookupQqFaceId(match[1]);
+      if (!id) continue;
+      if (match.index > cursor) pushText(segment.slice(cursor, match.index));
+      parts.push({ type: 'face', data: { id } });
+      cursor = match.index + match[0].length;
+    }
+    if (cursor < segment.length) pushText(segment.slice(cursor));
+  };
+  let pos = 0;
+  for (const match of text.matchAll(fenceRe)) {
+    if (match.index > pos) parsePlain(text.slice(pos, match.index));
+    pushText(match[0]);
+    pos = match.index + match[0].length;
+  }
+  if (pos < text.length) parsePlain(text.slice(pos));
+  return parts.length ? parts : [{ type: 'text', data: { text } }];
+}
+
 export function facePlaceholder(type, data) {
   if (type === 'face') {
     const id = data?.id != null ? String(data.id).trim() : '';

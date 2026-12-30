@@ -382,13 +382,14 @@ export function buildAgyImageCommand(bin, cwd, { stagedSelf, stagedEdit, allPath
   const args = [
     '--agent', agyImageAgentName,
     '--model', model,
+    '--disable-slash-commands',
     '--output-format', 'stream-json',
     '--input-format', 'stream-json',
     '--sandbox', '--mode', 'plan',
     '--settings', JSON.stringify(agyImageSettings(cwd)),
   ];
   const prompt = [
-    `Call the generate_image tool directly once with ImageName="qq_generated" and AspectRatio=${JSON.stringify(ratio)}.`,
+    `You MUST call the generate_image tool once right now with ImageName="qq_generated" and AspectRatio=${JSON.stringify(ratio)}. Do NOT reply without calling generate_image first.`,
     ...(allPaths.length ? [`Pass ImagePaths=${JSON.stringify(allPaths)} directly to generate_image.`] : []),
     ...(stagedSelf.length ? [`Character appearance reference image(s) ${JSON.stringify(stagedSelf)}: ${characterIdentity} ${newCharacterScene}`] : []),
     ...(stagedEdit.length ? [`User-supplied edit/composition reference image(s) ${JSON.stringify(stagedEdit)}: apply the edits described in visualBrief while preserving unedited details.`] : []),
@@ -420,6 +421,7 @@ export function runAgyImage({ bin, args, input, cwd, env, signal }) {
     const abort = () => killAgyImageProcess(child);
     signal?.addEventListener('abort', abort, { once: true });
     let conversationId = '';
+    let sentInput = false;
     let generated = false;
     let ok = false;
     let safety = false;
@@ -429,11 +431,25 @@ export function runAgyImage({ bin, args, input, cwd, env, signal }) {
     let stderr = '';
     let line = '';
     let spawnError;
+    const sendInput = () => {
+      if (sentInput || safety) return;
+      sentInput = true;
+      try { child.stdin.write(input, 'utf8'); } catch { /* ignore closed pipe */ }
+    };
     const inspect = (raw) => {
       let record;
       try { record = JSON.parse(raw); } catch { return; }
       const id = record?.conversation_id ?? record?.init?.conversation_id ?? record?.result?.conversation_id;
       if (typeof id === 'string' && agyConversationId.test(id)) conversationId = id;
+      if (record?.event === 'init') {
+        if (record.init?.agent && record.init.agent !== agyImageAgentName) {
+          safety = true;
+          failure = 'agy 绘图代理不匹配';
+          killAgyImageProcess(child);
+          return;
+        }
+        sendInput();
+      }
       if (record?.event === 'step_update') {
         const step = record.step_update;
         const unsafeKind = [step?.step_type].some((k) => /(?:tool|command|subagent|browser|control_request|permission)/iu.test(k ?? ''));
@@ -487,7 +503,6 @@ export function runAgyImage({ bin, args, input, cwd, env, signal }) {
       auth = /account verification|verify your account|eligibility check failed|not logged in|authentication/iu.test(diagnostics);
       resolveResult({ code, conversationId, generated, ok: ok && !safety, safety, quota, auth, diagnostics });
     });
-    child.stdin.write(input, 'utf8');
   });
 }
 
@@ -714,7 +729,7 @@ export class ImageGenerator {
           result = await this.agyRun({ ...command, cwd, env: runtime.env, signal: deadline });
           deadline.throwIfAborted();
           if (result.safety) throw Object.assign(new Error('agy 绘图安全拦截'), { safety: true });
-          if (!result.ok || result.quota || result.auth || !result.conversationId) {
+          if (!result.ok || !result.generated || result.quota || result.auth || !result.conversationId) {
             throw new Error('agy 绘图未完成');
           }
           const rawBytes = result.image ?? await agyImageArtifact(profileDir, result.conversationId);

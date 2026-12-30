@@ -496,6 +496,7 @@ test('启用 imageGen.agy 时优先走 Nano Banana，安全暂存最多三张参
   assert.equal(generator.health().relayOk, 0);
   assert.equal(calls.length, 1);
   assert(calls[0].args.includes('qq-bridge-image'));
+  assert(calls[0].args.includes('--disable-slash-commands'));
   assert(calls[0].args.includes('--sandbox'));
   assert(calls[0].args.includes('--mode'));
   assert(calls[0].args.includes('plan'));
@@ -570,10 +571,10 @@ test('imageGen.agy 额度受限或安全拦截时自动冷却并无缝回退中�
   assert.equal(generator.health().agyOk, 1);
   assert.equal(generator.health().agyCooldownUntil, 0);
 
-  // 4) runAgyImage 流式审计拦截非许可工具调用
+  // 4) runAgyImage 等 init 就绪后发送输入，且流式审计拦截非许可工具调用
   const unsafeScript = `
+    console.log(JSON.stringify({ event: 'init', conversation_id: 'unsafe-conv', init: { agent: 'qq-bridge-image' } }));
     process.stdin.once('data', () => {
-      console.log(JSON.stringify({ event: 'init', conversation_id: 'unsafe-conv' }));
       console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', tool_name: 'run_command' } }));
     });
   `;
@@ -584,6 +585,34 @@ test('imageGen.agy 额度受限或安全拦截时自动冷却并无缝回退中�
   });
   assert.equal(unsafeRes.safety, true);
   assert.equal(unsafeRes.ok, false);
+
+  // 4b) init.agent 不匹配专属绘图代理时安全拦截，且未调用 generate_image 时回退中转
+  const wrongAgentScript = `console.log(JSON.stringify({ event: 'init', conversation_id: 'wrong-agent', init: { agent: 'default' } }));`;
+  const wrongAgentRes = await runAgyImage({
+    bin: process.execPath, args: ['-e', wrongAgentScript],
+    input: '{"event":"user","message":{"content":"hi"}}\n',
+    cwd: directory, env: process.env, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(wrongAgentRes.safety, true);
+  assert.equal(wrongAgentRes.ok, false);
+
+  let fallbackRelay = 0;
+  const noGenEngine = await engine(t, {
+    agy: { enabled: true, model: 'gemini-helium-low', timeoutMs: 30000, cooldownMs: 60000 },
+    codex: { enabled: false },
+    relay,
+  }, {
+    log: { info() {}, warn() {} },
+    agyRun: async () => ({ code: 0, conversationId: 'conv-no-tool', generated: false, ok: true, safety: false, quota: false, auth: false, diagnostics: '' }),
+    relayFetch: async () => { fallbackRelay++; return json({ b64_json: png.toString('base64') }); },
+  });
+  const noGenProfile = join(noGenEngine.directory, 'agy-profile');
+  await mkdir(noGenProfile, { recursive: true });
+  noGenEngine.generator.agyRuntime = { bin: 'mock-agy', profile: noGenProfile, env: { ...process.env, USERPROFILE: noGenProfile } };
+  const fallbackPic = await noGenEngine.generator.enqueue('group:1', draw);
+  assert(fallbackPic);
+  assert.equal(fallbackRelay, 1);
+  await fallbackPic.release();
 
   // 5) 配置校验
   assert.throws(() => makeConfig({ imageGen: { agy: { model: '  ' } } }), /imageGen\.agy/u);

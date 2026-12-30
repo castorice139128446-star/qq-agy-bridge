@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { isLoopback, isQqId } from './config.js';
 import { webUrl } from './media-download.js';
 import { cardText, richPart } from './media.js';
-import { facePlaceholder } from './qq-faces.js';
+import { facePlaceholder, splitTextWithQqFaces } from './qq-faces.js';
 
 const placeholders = { image: '[图片]', face: '[表情]', mface: '[表情]', record: '[语音]', video: '[视频]', file: '[文件]', forward: '[转发]', json: '[卡片]', xml: '[卡片]', sticker: '[表情]' };
 const cqPattern = /\[CQ:([a-zA-Z0-9_-]+)((?:,[^\[\]\r\n]*)?)\]/g;
@@ -214,13 +214,30 @@ export function outgoingBubbles(input, scope, limit = 1000) {
       size += qq.length + 2;
       continue;
     }
-    if (segment?.type !== 'text') throw new Error('出站仅支持 text 和 at 消息段');
+    if (segment?.type === 'face') {
+      const faceId = String(segment.data?.id ?? '').trim();
+      if (!/^\d{1,6}$/u.test(faceId)) throw new Error('无效出站表情 ID');
+      if (size + 6 > limit) flush();
+      current.push({ type: 'face', data: { id: faceId } });
+      size += 6;
+      continue;
+    }
+    if (segment?.type !== 'text') throw new Error('出站仅支持 text、at 和 face 消息段');
     let text = safeText(segment.data?.text);
     if (text && current.at(-1)?.type === 'at' && segment.data.text.startsWith(' ')) text = ' ' + text;
-    for (const chunk of splitText(text, limit)) {
-      if (size + chunk.length > limit) flush();
-      current.push({ type: 'text', data: { text: chunk } });
-      size += chunk.length;
+    if (!text) continue;
+    for (const part of splitTextWithQqFaces(text)) {
+      if (part.type === 'face') {
+        if (size + 6 > limit) flush();
+        current.push(part);
+        size += 6;
+        continue;
+      }
+      for (const chunk of splitText(part.data.text, limit)) {
+        if (size + chunk.length > limit) flush();
+        current.push({ type: 'text', data: { text: chunk } });
+        size += chunk.length;
+      }
     }
   }
   flush();
@@ -574,10 +591,10 @@ export class SendQueue {
 
   async recoverText(error, { chatKey, scope, id, segments, started, self, signal }) {
     if (signal.aborted || this.abort.signal.aborted || !isQqId(self) || self !== idString(this.selfId())
-        || !segments.every((part) => part.type === 'text')
+        || !segments.every((part) => part.type === 'text' || part.type === 'face')
         || !(error?.name === 'TimeoutError' || error?.retcode === 200 || error?.retcode === '200'
           || /超时|\bretcode\s+200\b|waitForSelfEcho timeout/iu.test(error?.message ?? ''))) throw error;
-    const expectedText = trimDisplay(segments.map(({ data }) => data.text).join(''), 2500);
+    const expectedText = trimDisplay(segments.map((part) => part.type === 'face' ? facePlaceholder('face', part.data) : part.data.text).join(''), 2500);
     if (!expectedText) throw error;
     const group = scope === 'group';
     const params = group ? { group_id: id, count: 5 } : { user_id: id, count: 5 };
@@ -674,7 +691,10 @@ export class SendQueue {
     if (image?.delivered) {
       try { image.delivered(ts, msgId); } catch { this.log.warn('图片送达回调失败'); }
     }
-    const content = recorded ?? image?.content ?? segments.map((segment) => segment.type === 'at' ? '@' + segment.data.qq : segment.data.text).join('');
+    const content = recorded ?? image?.content ?? segments.map((segment) =>
+      segment.type === 'at' ? '@' + segment.data.qq
+        : segment.type === 'face' ? facePlaceholder('face', segment.data)
+          : segment.data.text).join('');
     await this.onSent({ chatKey, scope, content, msgId, ts,
       ...(forward ? { forward: true } : recorded ? { file: true } : {}),
       ...(image ? { image: true } : {}), ...(image?.stickerId ? { stickerId: image.stickerId } : {}),

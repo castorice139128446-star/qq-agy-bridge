@@ -638,11 +638,11 @@ export class AgyBrain {
     });
   }
 
-  async run(tierName, prompt, { chatKey, conversationId: resumeId, fullPrompt = prompt, allowEmpty = false, fallbackMedia, priority = 0 } = {}) {
+  async run(tierName, prompt, { chatKey, conversationId: resumeId, fullPrompt = prompt, allowEmpty = false, fallbackMedia, priority = 0, timeoutMs } = {}) {
     if (!['chat', 'deep', 'summarizer'].includes(tierName)) throw new Error('无效模型档位');
     if (this.abort.signal.aborted) throw cancelled();
     const deadline = performance.now() + this.queueTimeoutMs;
-    if (!chatKey) return this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId ?? '', this.abort.signal, allowEmpty, deadline, fallbackMedia, priority);
+    if (!chatKey) return this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId ?? '', this.abort.signal, allowEmpty, deadline, fallbackMedia, priority, timeoutMs);
     let session = this.sessions.get(chatKey);
     if (!session) {
       session = { abort: new AbortController(), waiting: new Set() };
@@ -650,7 +650,7 @@ export class AgyBrain {
     }
     while (session.tail) await this.waitForSlot(session.abort.signal, deadline, session.waiting, priority);
     if (session.abort.signal.aborted) throw cancelled();
-    session.tail = this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, session.abort.signal, allowEmpty, deadline, fallbackMedia, priority);
+    session.tail = this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, session.abort.signal, allowEmpty, deadline, fallbackMedia, priority, timeoutMs);
     try { return await session.tail; } finally {
       session.tail = null;
       if (session.waiting.size) this.wakeHighest(session.waiting);
@@ -658,7 +658,7 @@ export class AgyBrain {
     }
   }
 
-  async runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, signal, allowEmpty, deadline, fallbackMedia, priority = 0) {
+  async runTurn(tierName, prompt, fullPrompt, chatKey, resumeId, signal, allowEmpty, deadline, fallbackMedia, priority = 0, timeoutOverride) {
     if (signal.aborted) throw cancelled();
     if (Date.now() - this.lastLogPruneAt > 86400000) {
       this.lastLogPruneAt = Date.now();
@@ -666,13 +666,17 @@ export class AgyBrain {
     }
     await this.warmup();
     const tier = this.config[tierName];
+    const effectiveTimeout = Number.isSafeInteger(timeoutOverride) && timeoutOverride >= 1000
+      ? Math.min(300000, Math.max(tier.timeoutMs, timeoutOverride))
+      : tier.timeoutMs;
+    const longOutput = effectiveTimeout > tier.timeoutMs;
     const current = this.findWorker(chatKey);
     resumeId ??= current?.conversationId ?? '';
     const invoke = async (id) => {
       const worker = await this.acquire(tierName, chatKey, id, signal, deadline, priority);
       try {
         if (signal.aborted) throw cancelled();
-        const result = await worker.run(id ? prompt : fullPrompt, tier.timeoutMs, allowEmpty);
+        const result = await worker.run(id ? prompt : fullPrompt, effectiveTimeout, allowEmpty);
         if (worker.failure?.safety) throw worker.failure;
         if (signal.aborted) throw cancelled();
         return result;
@@ -687,7 +691,7 @@ export class AgyBrain {
     if (signal.aborted) throw cancelled();
     const fallback = (reason) => {
       this.log.warn?.(`主模型 agy 切换备用模型 tier=${tierName} chat=${chatKey || '-'} 原因=${reason}`);
-      return this.fallback(fullPrompt, tier.timeoutMs, signal, allowEmpty, tierName, fallbackMedia, priority);
+      return this.fallback(fullPrompt, effectiveTimeout, signal, allowEmpty, tierName, fallbackMedia, priority, longOutput);
     };
     const enabled = this.config.openaiFallback.enabled;
     const until = this.quotaCooldownUntil.get(tierName);
@@ -798,7 +802,7 @@ export class AgyBrain {
     return closing ?? Promise.resolve();
   }
 
-  async fallback(prompt, timeout, signal, allowEmpty, tierName = 'chat', fallbackMedia, priority = 0) {
+  async fallback(prompt, timeout, signal, allowEmpty, tierName = 'chat', fallbackMedia, priority = 0, longOutput = false) {
     const { baseUrl, apiKey, model } = this.config.openaiFallback;
     const url = new URL(baseUrl);
     url.pathname = `${url.pathname.replace(/\/$/u, '')}/chat/completions`;
@@ -812,7 +816,8 @@ export class AgyBrain {
     this.fallbackActive++;
     try {
       const content = buildFallbackContent(prompt, fallbackMedia, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName);
-      const payloadBody = { model, messages: [{ role: 'user', content }], max_tokens: tierName === 'chat' ? 2048 : 4096 };
+      const maxTokens = longOutput ? 8192 : tierName === 'chat' ? 2048 : 4096;
+      const payloadBody = { model, messages: [{ role: 'user', content }], max_tokens: maxTokens };
       if (tierName === 'chat' && /^(?:models\/)?gemini-[34](?:\.\d+)?-(?!.*lite)/iu.test(model)) {
         payloadBody.reasoning_effort = 'low';
       }

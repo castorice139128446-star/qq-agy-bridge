@@ -42,6 +42,7 @@ const imageLookIntent = /这(?:张|个|幅)?(?:图|画|截图|照片)|那(?:张|
 const videoLookIntent = /这(?:个|段|条)?视频|那(?:个|段|条)?视频|(?:上面|刚才|刚刚|前面|上一个).{0,6}视频|看看(?:这|那)?视频|帮我看(?:看|下|一下)?(?:这|那)?视频|视频(?:里|讲|说|演|唱|是啥|什么)|(?:看|评评|评价)下?这个视频/u;
 const audioListenIntent = /这(?:条|段|个)?语音|那(?:条|段|个)?语音|(?:上面|刚才|刚刚|前面|上一条).{0,6}语音|听(?:听|下|一下)?(?:这|那)?语音|语音(?:里|讲|说|是啥|什么)/u;
 const fileReadIntent = /这(?:个|份|篇)?(?:文件|文档|表格|代码|手册|报告|pdf|word|excel|ppt|txt|md)|那(?:个|份|篇)?(?:文件|文档|表格|代码|手册|报告|pdf|word|excel|ppt|txt|md)|(?:上面|刚才|刚刚|前面|上一个).{0,6}(?:文件|文档|表格)|(?:读|看|总结|梳理|查)(?:一下|下|读|看)?(?:这|那)?(?:个|份)?(?:文件|文档|表格)|(?:文件|文档|表格)(?:里|写|讲|说|内容|是啥|什么)/iu;
+const fileWriteIntent = /(?:写|画|做|生成|输出|导出|整理|改写|重构|打包).{0,18}(?:文件|html|网页|页面|代码|脚本|svg|markdown|md|json|csv|python|py|js|文档|笔记)|(?:给我|发我|发成|发个|做成|存成|转成).{0,6}(?:文件|html|网页|文档|代码)|(?:用|写个?)\s*(?:html|svg|canvas|js|javascript|python|css)/iu;
 const genericLookIntent = /(?:^|[\s\p{P}])这是(?:啥|什么|谁)(?:[\s\p{P}]|$)|(?:^|[\s\p{P}])这啥(?:[\s\p{P}]|$)|(?:上面|刚才|刚刚|前面)发的|帮我看(?:看|下|一下)/u;
 const qzoneAskIntent = /空间|说说|动态|日更/u;
 
@@ -567,7 +568,8 @@ export function createBridge(config, {
         + (groupTurn ? '在群聊中顺着约定自然接话即可，不要把私聊里的私人隐私或敏感信息主动抖落给无关群友。' : '')
       : '';
     const scene = groupTurn ? `群聊（群号 ${chat.groupId}）` : `私聊（对方 QQ ${chat.peerId}）`;
-    const replyStyle = groupTurn ? '群聊默认用自然短句合并成一条消息回完，不要拆成多条气泡。' : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。不要把私聊当成群聊。';
+    const replyStyle = (groupTurn ? '群聊默认用自然短句合并成一条消息回完，不要拆成多条气泡。' : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。不要把私聊当成群聊。')
+      + '需要发 QQ 自带系统小表情时，直接在正文写 [表情:赞]、[表情:踩]、[表情:笑哭]、[表情:流汗]、[表情:doge] 等标准名称，后台会自动转成真正的 QQ 原生表情发出。';
     const catchupHint = rows.some((message) => message.offlineCatchup)
       ? '本轮私聊里有对方在你离线时发的消息。你刚上线看到，顺着内容自然接话即可，可以轻带一句刚上线看到，别机械道歉。' : '';
     const focusHint = '如果本轮 focus 有戳一戳（[戳了戳你]）、纯 @ 或极短唤醒词，先看 fresh 中紧挨 focus 之前、同一发言人刚发而你尚未回复的内容。戳一戳或纯 @ 时，以 preceding 列出的同一发言人前文为准，没有对应前文就当作对方没发新内容。对方刚说了正事、提了问题或发了图和链接，就先直接回应那条内容，可以顺口带一下被戳。没有符合条件的前文才简单应声或傲娇吐槽。别接别人的话题，也别复读事件标记。';
@@ -698,9 +700,13 @@ export function createBridge(config, {
     const cancelModel = () => void Promise.resolve().then(() => brain.closeSession?.(chatKey))
       .catch(() => log.warn('取消群聊巡视模型失败'));
     proactiveSignal?.addEventListener('abort', cancelModel, { once: true });
+    const turnTimeoutMs = allowTasks && singleHuman && config.fileTransfer.enabled
+      && [...rows, ...preceding].some((row) => fileWriteIntent.test(row.text ?? row.content ?? ''))
+      ? 300000 : undefined;
     try {
       result = await brain.run(tier, prompt, {
         chatKey, conversationId: resumeId, fullPrompt, allowEmpty: allowSilent, fallbackMedia: enriched.body, priority: turnPriority,
+        ...(turnTimeoutMs ? { timeoutMs: turnTimeoutMs } : {}),
       });
       if (proactiveSignal?.aborted) return;
       promptMemory = resumeId && result.conversationId === resumeId ? context.deltaMemory : context.fullMemory;
@@ -718,6 +724,7 @@ export function createBridge(config, {
         const previousId = result.conversationId;
         result = await brain.run(tier, previousId ? continuation + JSON.stringify(lookups.at(-1)) : fallback, {
           chatKey, conversationId: previousId, fullPrompt: fallback, allowEmpty: allowSilent, fallbackMedia: enriched.body, priority: turnPriority,
+          ...(turnTimeoutMs ? { timeoutMs: turnTimeoutMs } : {}),
         });
         if (!previousId || result.conversationId !== previousId) promptMemory = context.fullMemory;
         cleaned = cleanText(result.text);

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { makeConfig, makeLogger } from '../src/config.js';
 import { messageId, normalizeEvent, normalizeHistoryEvent, OneBotClient, outgoingBubbles, parseSegments, SendQueue, splitText } from '../src/onebot.js';
+import { lookupQqFaceId, splitTextWithQqFaces } from '../src/qq-faces.js';
 
 const group = { self_id: 12345, post_type: 'message', message_type: 'group', group_id: 444, user_id: 23456, message_id: -88, sender: { card: '小熊', nickname: '备用' } };
 const text = (value) => ({ type: 'text', data: { text: value } });
@@ -409,4 +410,60 @@ test('发送记录按时淘汰，合并转发超时不退回普通气泡', async
   assert.deepEqual([...queue.history.keys()], ['group:2']);
   await assert.rejects(queue.sendForward('group:3', ['3']));
   assert.deepEqual(calls, ['send_group_msg', 'send_group_msg', 'send_group_forward_msg']);
+});
+
+test('出站 [表情:名称] 自动转为 QQ 原生 face 消息段，保留代码块与未知标签，并支持入库与超时回显匹配', async (t) => {
+  assert.equal(lookupQqFaceId('赞'), '76');
+  assert.equal(lookupQqFaceId('踩'), '77');
+  assert.equal(lookupQqFaceId('狗头'), '179');
+  assert.equal(lookupQqFaceId('DOGE'), '179');
+  assert.equal(lookupQqFaceId('#76'), '76');
+  assert.equal(lookupQqFaceId(' 笑哭 '), '182');
+  assert.equal(lookupQqFaceId('不存在的自定义表情'), '');
+
+  assert.deepEqual(splitTextWithQqFaces('厉害[表情:赞][表情:赞][表情:狗头]'), [
+    text('厉害'),
+    { type: 'face', data: { id: '76' } },
+    { type: 'face', data: { id: '76' } },
+    { type: 'face', data: { id: '179' } },
+  ]);
+  assert.deepEqual(splitTextWithQqFaces('未知[表情:自定义]\n```\n[表情:赞]\n```\n再来[表情:踩]'), [
+    text('未知[表情:自定义]\n```\n[表情:赞]\n```\n再来'),
+    { type: 'face', data: { id: '77' } },
+  ]);
+
+  assert.deepEqual(outgoingBubbles([{ type: 'face', data: { id: '76' } }, text('棒[表情:#77]')], 'group'), [[
+    { type: 'face', data: { id: '76' } },
+    text('棒'),
+    { type: 'face', data: { id: '77' } },
+  ]]);
+  assert.throws(() => outgoingBubbles([{ type: 'face', data: { id: 'abc' } }], 'group'), /无效出站表情/u);
+
+  const calls = [];
+  const { queue, sent, logs } = echoQueue(t, async (name, params) => {
+    calls.push([name, params]);
+    if (name === 'send_group_msg' && calls.length === 2) throw new Error('OneBot 失败（超时）');
+    if (name === 'get_group_msg_history') {
+      return {
+        messages: [{
+          post_type: 'message', message_type: 'group', group_id: 444, user_id: 12345,
+          message_id: -55, time: sendTime / 1000,
+          message: [text('收到了'), { type: 'face', data: { id: '76' } }],
+        }],
+      };
+    }
+    return { message_id: calls.length };
+  });
+
+  assert.equal(await queue.send('group:444', '点赞[表情:赞][表情:踩]'), true);
+  assert.deepEqual(calls[0], ['send_group_msg', {
+    group_id: '444',
+    message: [text('点赞'), { type: 'face', data: { id: '76' } }, { type: 'face', data: { id: '77' } }],
+  }]);
+  assert.equal(sent[0].content, '点赞[表情:赞][表情:踩]');
+
+  assert.equal(await queue.send('group:444', '收到了[表情:赞]'), true);
+  assert.equal(sent[1].msgId, '-55');
+  assert.equal(sent[1].content, '收到了[表情:赞]');
+  assert.deepEqual(logs, ['发送超时但已确认送达 group:444']);
 });
