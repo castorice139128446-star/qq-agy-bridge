@@ -342,3 +342,153 @@ test('写文件/写代码类请求放宽单轮超时至 5 分钟并提升备用�
   assert.equal(brainCalls.length, 2);
   assert.equal(brainCalls[1].options.timeoutMs, undefined);
 });
+
+test('启用 brain.code 时写代码自动切编程档并防误触，编程档限额时自动降级到聊天档保持 5 分钟超时', async (t) => {
+  const { dir, cleanup } = tempDir(t);
+  let agyBrain;
+  let bridge;
+  let onebotServer;
+  const sockets = new Set();
+  t.after(async () => {
+    await bridge?.stop();
+    await agyBrain?.stop();
+    for (const socket of sockets) socket.destroy();
+    onebotServer?.closeAllConnections?.();
+    if (onebotServer?.listening) await new Promise((done) => onebotServer.close(done));
+    cleanup();
+  });
+
+  // 1) 配置校验
+  assert.equal(makeConfig().brain.code.enabled, false);
+  assert.throws(() => makeConfig({ brain: { code: { model: '  ' } } }), /brain\.code/u);
+  assert.throws(() => makeConfig({ brain: { code: { sandbox: false } } }), /brain\.code/u);
+  assert.throws(() => makeConfig({ brain: { code: { timeoutMs: 0 } } }), /brain\.code\.timeoutMs/u);
+
+  // 2) AgyBrain: code 档报额度错误时自动冷却并降级到 chat 档（即便关闭 openaiFallback），且保留 300000ms 超时
+  const acquired = [];
+  const warns = [];
+  const brainCfg = makeConfig({
+    brain: {
+      chat: { model: 'gemini-helium-medium', effort: 'medium', timeoutMs: 60000 },
+      code: { enabled: true, model: 'gemini-4-neon-medium', effort: 'medium', timeoutMs: 300000 },
+      openaiFallback: { enabled: false },
+    },
+  }).brain;
+  agyBrain = new AgyBrain(brainCfg, join(dir, 'code-brain-data'), {
+    log: { info() {}, warn: (msg) => warns.push(msg), error() {} },
+  });
+  agyBrain.policy = Promise.resolve();
+  agyBrain.acquire = async (tierName) => ({
+    conversationId: 'conv-code',
+    failure: null,
+    async run(_prompt, timeout) {
+      acquired.push({ tierName, timeout });
+      if (tierName === 'code') throw Object.assign(new Error('429 quota exceeded'), { quota: true });
+      return { text: 'chat fallback ok', conversationId: 'conv-code' };
+    },
+    async close() {},
+  });
+
+  const degraded1 = await agyBrain.run('code', '写个网页', { fullPrompt: '写个网页', timeoutMs: 300000 });
+  assert.equal(degraded1.text, 'chat fallback ok');
+  assert.deepEqual(acquired, [
+    { tierName: 'code', timeout: 300000 },
+    { tierName: 'chat', timeout: 300000 },
+  ]);
+  assert(agyBrain.quotaCooldownUntil.has('code'));
+  assert(warns.some((line) => /编程档 agy\(code\) 不可用，降级到聊天档重试/u.test(line)));
+
+  // 冷却期内直接走 chat 档不重复撞 code 档
+  const degraded2 = await agyBrain.run('code', '再来一段代码', { fullPrompt: '再来一段代码', timeoutMs: 300000 });
+  assert.equal(degraded2.text, 'chat fallback ok');
+  assert.deepEqual(acquired.at(-1), { tierName: 'chat', timeout: 300000 });
+  assert.equal(acquired.filter((item) => item.tierName === 'code').length, 1);
+
+  // 3) Bridge 自动路由：写代码 -> code，普通/英文词内含 py/纯画图/非代码文件 -> chat，/pro -> deep
+  const brainCalls = [];
+  onebotServer = http.createServer((req, res) => {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/get_login_info') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '吉米奈' } }));
+    else if (req.url === '/get_status') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }));
+    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
+  });
+  onebotServer.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (data) => { if ((data[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0])); });
+  });
+  await new Promise((done) => onebotServer.listen(0, '127.0.0.1', done));
+  const mockPort = onebotServer.address().port;
+
+  const config = makeConfig({
+    healthPort: 0,
+    bot: { selfId: '10000' },
+    onebot: { wsUrl: `ws://127.0.0.1:${mockPort}`, httpUrl: `http://127.0.0.1:${mockPort}` },
+    access: { ownerIds: ['20001'], privateWhitelist: ['20001'] },
+    trigger: { burstDebounceMs: 10, cooldownMs: 0 },
+    rateLimit: { minDelayMs: 0, maxDelayMs: 0 },
+    brain: { code: { enabled: true, model: 'gemini-4-neon-medium', effort: 'medium', timeoutMs: 300000 } },
+    fileTransfer: { enabled: true },
+    presence: { enabled: false },
+    webui: { enabled: false },
+    qzoneDaily: { enabled: false },
+    qzoneComments: { enabled: false },
+    groupProactive: { enabled: false },
+    privateCatchup: { enabled: false },
+    reminders: { enabled: false },
+  });
+  bridge = createBridge(config, {
+    root: process.cwd(),
+    dataDir: join(dir, 'code-bridge-data'),
+    brain: {
+      policyHealth: () => ({ policyReady: true }),
+      warmup() {},
+      closeSession() {},
+      stop: async () => {},
+      async run(tier, prompt, options) {
+        brainCalls.push({ tier, prompt, options });
+        return { text: '好的', conversationId: 'conv-code-bridge' };
+      },
+    },
+    log: { info() {}, warn() {}, error() {} },
+  });
+  await bridge.start();
+  for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(bridge.health().onebot.ready, true);
+
+  const sendCase = async (msgId, text) => {
+    const before = brainCalls.length;
+    bridge.client.onEvent({
+      post_type: 'message', message_type: 'private', sub_type: 'friend',
+      self_id: 10000, user_id: 20001, message_id: msgId, time: Math.floor(Date.now() / 1000),
+      sender: { nickname: '测试主人' }, message: [{ type: 'text', data: { text } }],
+    });
+    for (let i = 0; i < 120 && brainCalls.length <= before; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(brainCalls.length, before + 1);
+    return brainCalls.at(-1);
+  };
+
+  const c1 = await sendCase(201, '用html画个鹈鹕骑自行车，给我文件');
+  assert.equal(c1.tier, 'code');
+  assert.equal(c1.options.timeoutMs, 300000);
+
+  const c2 = await sendCase(202, '帮我写段 Python 快速排序');
+  assert.equal(c2.tier, 'code');
+  assert.equal(c2.options.timeoutMs, 300000);
+
+  const c3 = await sendCase(203, '帮我画一个 happy 的动画风猫猫');
+  assert.equal(c3.tier, 'chat');
+  assert.equal(c3.options.timeoutMs, undefined);
+
+  const c4 = await sendCase(204, '帮我整理一份读书笔记文档发我文件');
+  assert.equal(c4.tier, 'chat');
+  assert.equal(c4.options.timeoutMs, 300000);
+
+  const c5 = await sendCase(205, '/pro 帮我写个网页');
+  assert.equal(c5.tier, 'deep');
+  assert.equal(c5.options.timeoutMs, 300000);
+});

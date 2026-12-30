@@ -639,7 +639,7 @@ export class AgyBrain {
   }
 
   async run(tierName, prompt, { chatKey, conversationId: resumeId, fullPrompt = prompt, allowEmpty = false, fallbackMedia, priority = 0, timeoutMs } = {}) {
-    if (!['chat', 'deep', 'summarizer'].includes(tierName)) throw new Error('无效模型档位');
+    if (!['chat', 'code', 'deep', 'summarizer'].includes(tierName)) throw new Error('无效模型档位');
     if (this.abort.signal.aborted) throw cancelled();
     const deadline = performance.now() + this.queueTimeoutMs;
     if (!chatKey) return this.runTurn(tierName, prompt, fullPrompt, chatKey, resumeId ?? '', this.abort.signal, allowEmpty, deadline, fallbackMedia, priority, timeoutMs);
@@ -669,7 +669,7 @@ export class AgyBrain {
     const effectiveTimeout = Number.isSafeInteger(timeoutOverride) && timeoutOverride >= 1000
       ? Math.min(300000, Math.max(tier.timeoutMs, timeoutOverride))
       : tier.timeoutMs;
-    const longOutput = effectiveTimeout > tier.timeoutMs;
+    const longOutput = effectiveTimeout > tier.timeoutMs || tierName === 'code';
     const current = this.findWorker(chatKey);
     resumeId ??= current?.conversationId ?? '';
     const invoke = async (id) => {
@@ -689,13 +689,18 @@ export class AgyBrain {
       }
     };
     if (signal.aborted) throw cancelled();
+    const canDegrade = tierName === 'code' && this.config.chat.model !== this.config.code.model;
     const fallback = (reason) => {
+      if (canDegrade) {
+        this.log.warn?.(`编程档 agy(code) 不可用，降级到聊天档重试 chat=${chatKey || '-'} 原因=${reason}`);
+        return this.runTurn('chat', prompt, fullPrompt, chatKey, resumeId, signal, allowEmpty, deadline, fallbackMedia, priority, effectiveTimeout);
+      }
       this.log.warn?.(`主模型 agy 切换备用模型 tier=${tierName} chat=${chatKey || '-'} 原因=${reason}`);
       return this.fallback(fullPrompt, effectiveTimeout, signal, allowEmpty, tierName, fallbackMedia, priority, longOutput);
     };
-    const enabled = this.config.openaiFallback.enabled;
+    const hasFallback = this.config.openaiFallback.enabled || canDegrade;
     const until = this.quotaCooldownUntil.get(tierName);
-    const probe = enabled && until !== undefined;
+    const probe = hasFallback && until !== undefined;
     if (probe) {
       if (Date.now() < until || this.probing.has(tierName)) return fallback('配额冷却中');
       this.probing.add(tierName);
@@ -709,7 +714,7 @@ export class AgyBrain {
       if (probe && this.quotaCooldownUntil.get(tierName) === until) this.quotaCooldownUntil.delete(tierName);
       return result;
     } catch (error) {
-      if (error.safety || error.cancelled || signal.aborted || !enabled) throw error;
+      if (error.safety || error.cancelled || signal.aborted || !hasFallback) throw error;
       if (error.quota || isQuotaError(error)) this.quotaCooldownUntil.set(tierName, Date.now() + this.quotaCooldownMs);
       return fallback(error.message || '调用失败');
     } finally {

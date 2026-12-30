@@ -47,6 +47,7 @@
     "_comment": "Linux 服务器建议填 /usr/local/bin/agy，留 agy 时自动从 PATH / ~/.local/bin / /usr/local/bin 解析。所有 agy 调用固定开启沙箱和只读权限策略。",
     "agyBin": "agy",
     "chat": { "_comment": "常规聊天使用低强度。", "model": "flash_lite", "effort": "low", "sandbox": true, "timeoutMs": 45000 },
+    "code": { "_comment": "写代码/写网页/排错等编程任务自动切到更强模型（如 gemini-4-neon-medium），默认关闭，按需开启。", "enabled": false, "model": "flash", "effort": "medium", "sandbox": true, "timeoutMs": 300000 },
     "deep": { "_comment": "仅主人可用。群聊和私聊都需要以独立前缀开头。", "model": "flash", "effort": "medium", "sandbox": true, "timeoutMs": 90000, "triggerPrefix": "/pro" },
     "summarizer": { "_comment": "群聊摘要与会话轮换前写入共用的后台模型。", "model": "flash_lite", "effort": "low", "sandbox": true, "timeoutMs": 45000 },
     "openaiFallback": { "_comment": "默认关闭。启用时在 agy 出现可恢复故障后将同一上下文发给 OpenAI 兼容端点。填写 API 根路径（通常以 /v1 结尾）。", "enabled": false, "baseUrl": "", "apiKey": "", "model": "" }

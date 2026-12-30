@@ -115,7 +115,7 @@ export function makeConfig(overrides = {}) {
   int(brain.maxIdleWorkers, 'brain.maxIdleWorkers', 0, brain.maxWorkers);
   int(brain.idleMs, 'brain.idleMs', 10000, 3600000);
   int(brain.queueTimeoutMs, 'brain.queueTimeoutMs', 1000, 300000);
-  for (const tier of ['chat', 'deep', 'summarizer']) {
+  for (const tier of ['chat', 'code', 'deep', 'summarizer']) {
     if (!brain[tier].model.trim() || !['low', 'medium', 'high', 'xhigh', 'max'].includes(brain[tier].effort)
       || brain[tier].sandbox === false) throw new Error(`brain.${tier} 的模型、思考强度或沙箱配置无效`);
     int(brain[tier].timeoutMs, `brain.${tier}.timeoutMs`, 1, 300000);
