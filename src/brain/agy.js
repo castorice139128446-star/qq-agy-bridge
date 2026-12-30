@@ -771,7 +771,7 @@ export class AgyBrain {
           return current;
         }
       } else if (this.workers.size < this.maxWorkers) {
-        const args = [...this.prefixArgs, ...buildAgyArgs(this.config[tierName], resumeId, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName !== 'summarizer')];
+        const args = [...this.prefixArgs, ...buildAgyArgs(this.config[tierName], resumeId, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName !== 'summarizer' && tierName !== 'code')];
         const worker = new AgyWorker(this.bin, args, this.runtime, tierName, chatKey, resumeId, this.log);
         this.workers.add(worker);
         void worker.closed.then(() => { this.workers.delete(worker); this.notifySlots(); });
@@ -823,7 +823,7 @@ export class AgyBrain {
       const content = buildFallbackContent(prompt, fallbackMedia, this.runtime.env.QQ_AGY_MEDIA_DIR, tierName);
       const maxTokens = longOutput ? 8192 : tierName === 'chat' ? 2048 : 4096;
       const payloadBody = { model, messages: [{ role: 'user', content }], max_tokens: maxTokens };
-      if (tierName === 'chat' && /^(?:models\/)?gemini-[34](?:\.\d+)?-(?!.*lite)/iu.test(model)) {
+      if (tierName === 'chat' && /^(?:models\/)?gemini-(?:[34](?:\.\d+)?-|helium\b)(?!.*lite)/iu.test(model)) {
         payloadBody.reasoning_effort = 'low';
       }
       const encoded = JSON.stringify(payloadBody);

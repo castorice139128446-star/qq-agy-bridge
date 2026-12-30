@@ -97,7 +97,7 @@ export function stripReplyDirectives(text, { stripQqLines = true } = {}) {
 function stripControls(text, stripQqLines) {
   if (stripQqLines) text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:LIST|READ|SEND|POKE)_QQ[^\r\n\u2028\u2029]*/gimu, '');
   text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:SET|CANCEL)_REMINDER[^\r\n\u2028\u2029]*/gimu, '');
-  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE|DOWNLOAD_FILE|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
+  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE|DOWNLOAD_FILE|CODE_(?:TASK|EDIT)|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
   let cursor = 0;
   let clean = '';
   for (const [index, mark] of marks.entries()) {
@@ -218,6 +218,49 @@ export function parseFileDirective(text) {
     const match = /^\s*\[\[DOWNLOAD_FILE:\s*(https?:\/\/[^\s|]+?)(?:\s*\|\s*name\s*=\s*(.*?))?\s*\]\]\s*$/iu.exec(line);
     const url = match && webUrl(match[1]);
     if (url && url.href.length <= 4096) return { url: url.href, name: safeFileName(match[2]) };
+  }
+  return null;
+}
+
+export function unwrapCodeFence(text) {
+  if (typeof text !== 'string') return '';
+  const trimmed = text.replace(/^\uFEFF/u, '').trim();
+  const whole = /^(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1\s*$/u.exec(trimmed);
+  if (whole) return whole[2];
+  let best = '';
+  for (const match of trimmed.matchAll(/(?:^|\r?\n)(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)\r?\n\1(?=[ \t]*(?:\r?\n|$))/gu)) {
+    if (match[2].length > best.length) best = match[2];
+  }
+  return best || trimmed;
+}
+
+export function parseCodeDirective(text) {
+  if (typeof text !== 'string') return null;
+  for (const line of outsideCode(text).split(/[\r\n\u2028\u2029]/u)) {
+    const match = /^\[\[CODE_(TASK|EDIT):\s*([^\[\]\uFFFC]+)\]\]$/iu.exec(line.trim());
+    if (!match) continue;
+    const mode = match[1].toUpperCase() === 'EDIT' ? 'edit' : 'new';
+    let body = match[2];
+    let fileName = '';
+    const fileOpt = /\|\s*file\s*=\s*([^\r\n|]+?)\s*$/iu.exec(body);
+    if (fileOpt) {
+      body = body.slice(0, fileOpt.index);
+      let candidate = safeFileName(fileOpt[1]);
+      if (candidate) {
+        const ext = extname(candidate).toLowerCase();
+        if (!ext) {
+          const stem = Array.from(candidate).slice(0, 116);
+          while (Buffer.byteLength(stem.join('') + '.txt') > 190) stem.pop();
+          candidate = stem.join('').trimEnd() + '.txt';
+          fileName = candidate;
+        } else if (safeTextFileExts.has(ext)) {
+          fileName = candidate;
+        }
+      }
+    }
+    const prompt = Array.from(body.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().toWellFormed()).slice(0, 3000).join('').trimEnd();
+    if (!prompt) continue;
+    return { mode, prompt, fileName };
   }
   return null;
 }

@@ -9,7 +9,7 @@ import { blockedHost, makeConfig } from '../src/config.js';
 import { readablePage } from '../src/media.js';
 import { withPublicResponse } from '../src/media-download.js';
 import { AgyBrain, buildFallbackContent, replyBubbles } from '../src/brain/agy.js';
-import { parseLearningDirectives, parseReactDirective, stripReplyDirectives } from '../src/directives.js';
+import { parseCodeDirective, parseLearningDirectives, parseReactDirective, stripReplyDirectives, unwrapCodeFence } from '../src/directives.js';
 import { MemoryStore } from '../src/memory/store.js';
 import { requestAgyOps } from '../src/owner-commands.js';
 import { ChatLessons } from '../src/chat-lessons.js';
@@ -343,7 +343,7 @@ test('写文件/写代码类请求放宽单轮超时至 5 分钟并提升备用�
   assert.equal(brainCalls[1].options.timeoutMs, undefined);
 });
 
-test('启用 brain.code 时写代码自动切编程档并防误触，编程档限额时自动降级到聊天档保持 5 分钟超时', async (t) => {
+test('启用 brain.code 时主模型通过 CODE_TASK/CODE_EDIT 委派独立 Neon 会话、续改复用同一会话，且备用 API 支持 gemini-helium', async (t) => {
   const { dir, cleanup } = tempDir(t);
   let agyBrain;
   let bridge;
@@ -358,24 +358,42 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
     cleanup();
   });
 
-  // 1) 配置校验
+  // 1) 指令解析、代码块保护、解围栏与清理
+  assert.deepEqual(parseCodeDirective('好嘞\n[[CODE_TASK: 写个正则匹配 a|b | file=regex.js]]'), {
+    mode: 'new', prompt: '写个正则匹配 a|b', fileName: 'regex.js',
+  });
+  assert.deepEqual(parseCodeDirective('[[CODE_EDIT: 加上墨镜 | file=pelican.html]]'), {
+    mode: 'edit', prompt: '加上墨镜', fileName: 'pelican.html',
+  });
+  assert.deepEqual(parseCodeDirective('[[CODE_TASK: 写个脚本 | file=bad.exe]]'), {
+    mode: 'new', prompt: '写个脚本', fileName: '',
+  });
+  assert.equal(parseCodeDirective('```\n[[CODE_TASK: 示例不要执行]]\n```'), null);
+  assert.equal(stripReplyDirectives('先回一句\n[[CODE_TASK: 需求 | file=a.html]]\n[[CODE_EDIT: 残缺').trim(), '先回一句');
+  assert.equal(unwrapCodeFence('说明如下：\n```html\n<!DOCTYPE html><h1>ok</h1>\n```'), '<!DOCTYPE html><h1>ok</h1>');
+
+  // 2) 配置校验与备用 API gemini-helium 低思考强度匹配
   assert.equal(makeConfig().brain.code.enabled, false);
   assert.throws(() => makeConfig({ brain: { code: { model: '  ' } } }), /brain\.code/u);
   assert.throws(() => makeConfig({ brain: { code: { sandbox: false } } }), /brain\.code/u);
   assert.throws(() => makeConfig({ brain: { code: { timeoutMs: 0 } } }), /brain\.code\.timeoutMs/u);
 
-  // 2) AgyBrain: code 档报额度错误时自动冷却并降级到 chat 档（即便关闭 openaiFallback），且保留 300000ms 超时
+  const fallbackBodies = [];
   const acquired = [];
   const warns = [];
   const brainCfg = makeConfig({
     brain: {
       chat: { model: 'gemini-helium-medium', effort: 'medium', timeoutMs: 60000 },
       code: { enabled: true, model: 'gemini-4-neon-medium', effort: 'medium', timeoutMs: 300000 },
-      openaiFallback: { enabled: false },
+      openaiFallback: { enabled: true, baseUrl: 'https://fallback.example/v1', apiKey: 'test-key', model: 'gemini-helium' },
     },
   }).brain;
   agyBrain = new AgyBrain(brainCfg, join(dir, 'code-brain-data'), {
     log: { info() {}, warn: (msg) => warns.push(msg), error() {} },
+    request: async (_url, init) => {
+      fallbackBodies.push(JSON.parse(init.body));
+      return Response.json({ choices: [{ message: { content: 'helium fallback ok' } }] });
+    },
   });
   agyBrain.policy = Promise.resolve();
   agyBrain.acquire = async (tierName) => ({
@@ -389,6 +407,7 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
     async close() {},
   });
 
+  // 3) code 档报额度错误 -> 冷却并降级到 chat 档，保留 5 分钟超时
   const degraded1 = await agyBrain.run('code', '写个网页', { fullPrompt: '写个网页', timeoutMs: 300000 });
   assert.equal(degraded1.text, 'chat fallback ok');
   assert.deepEqual(acquired, [
@@ -398,20 +417,39 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
   assert(agyBrain.quotaCooldownUntil.has('code'));
   assert(warns.some((line) => /编程档 agy\(code\) 不可用，降级到聊天档重试/u.test(line)));
 
-  // 冷却期内直接走 chat 档不重复撞 code 档
+  // 冷却期内直接走 chat 档，不重复撞 code 档
   const degraded2 = await agyBrain.run('code', '再来一段代码', { fullPrompt: '再来一段代码', timeoutMs: 300000 });
   assert.equal(degraded2.text, 'chat fallback ok');
-  assert.deepEqual(acquired.at(-1), { tierName: 'chat', timeout: 300000 });
   assert.equal(acquired.filter((item) => item.tierName === 'code').length, 1);
 
-  // 3) Bridge 自动路由：写代码 -> code，普通/英文词内含 py/纯画图/非代码文件 -> chat，/pro -> deep
-  const brainCalls = [];
-  onebotServer = http.createServer((req, res) => {
-    req.resume();
+  // 备用 API 模型为 gemini-helium 时，chat 档传 reasoning_effort: low，code 档不降思考且 max_tokens=8192
+  agyBrain.quotaCooldownUntil.set('chat', Date.now() + 60000);
+  await agyBrain.run('chat', '普通闲聊', { fullPrompt: '普通闲聊' });
+  await agyBrain.fallback('写代码', 300000, agyBrain.abort.signal, false, 'code', undefined, 0, true);
+  assert.equal(fallbackBodies[0].reasoning_effort, 'low');
+  assert.equal(fallbackBodies[0].max_tokens, 2048);
+  assert.equal(fallbackBodies[1].reasoning_effort, undefined);
+  assert.equal(fallbackBodies[1].max_tokens, 8192);
+
+  // 4) Bridge 端到端委派：主模型 stays chat -> CODE_TASK 走独立 Neon 会话发文件 -> CODE_EDIT 复用同一 Neon 会话续改
+  const chatCalls = [];
+  const codeCalls = [];
+  const sentMsgs = [];
+  const uploadedFiles = [];
+  onebotServer = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/get_login_info') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '吉米奈' } }));
     else if (req.url === '/get_status') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }));
-    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
+    else if (req.url === '/upload_private_file') {
+      uploadedFiles.push(body);
+      res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 8000 + uploadedFiles.length } }));
+    } else if (req.url === '/send_private_msg') {
+      sentMsgs.push(body);
+      res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 7000 + sentMsgs.length } }));
+    } else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
   });
   onebotServer.on('upgrade', (req, socket) => {
     const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
@@ -441,6 +479,11 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
     privateCatchup: { enabled: false },
     reminders: { enabled: false },
   });
+  const chatReplies = [
+    '好嘞 我写好马上发你\n[[CODE_TASK: 用单文件 HTML 画一只鹈鹕骑自行车 | file=pelican.html]]',
+    '[[CODE_EDIT: 给鹈鹕加上墨镜 | file=pelican.html]]',
+    '[[CODE_TASK: 用 Python 写一个两行快排]]',
+  ];
   bridge = createBridge(config, {
     root: process.cwd(),
     dataDir: join(dir, 'code-bridge-data'),
@@ -450,8 +493,18 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
       closeSession() {},
       stop: async () => {},
       async run(tier, prompt, options) {
-        brainCalls.push({ tier, prompt, options });
-        return { text: '好的', conversationId: 'conv-code-bridge' };
+        if (tier === 'code') {
+          codeCalls.push({ prompt, options });
+          if (codeCalls.length === 1) {
+            return { text: '```html\n<!DOCTYPE html><body>v1-pelican</body>\n```', conversationId: 'neon-conv-001' };
+          }
+          if (codeCalls.length === 2) {
+            return { text: '```html\n<!DOCTYPE html><body>v2-pelican-sunglasses</body>\n```', conversationId: 'neon-conv-001' };
+          }
+          return { text: 'def qsort(a): return a if len(a) <= 1 else a', conversationId: 'neon-conv-002' };
+        }
+        chatCalls.push({ tier, prompt, options });
+        return { text: chatReplies[chatCalls.length - 1], conversationId: 'chat-conv-001' };
       },
     },
     log: { info() {}, warn() {}, error() {} },
@@ -460,35 +513,43 @@ test('启用 brain.code 时写代码自动切编程档并防误触，编程档�
   for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
   assert.equal(bridge.health().onebot.ready, true);
 
-  const sendCase = async (msgId, text) => {
-    const before = brainCalls.length;
-    bridge.client.onEvent({
-      post_type: 'message', message_type: 'private', sub_type: 'friend',
-      self_id: 10000, user_id: 20001, message_id: msgId, time: Math.floor(Date.now() / 1000),
-      sender: { nickname: '测试主人' }, message: [{ type: 'text', data: { text } }],
-    });
-    for (let i = 0; i < 120 && brainCalls.length <= before; i++) await new Promise((r) => setTimeout(r, 15));
-    assert.equal(brainCalls.length, before + 1);
-    return brainCalls.at(-1);
-  };
+  const pushMsg = (msgId, text) => bridge.client.onEvent({
+    post_type: 'message', message_type: 'private', sub_type: 'friend',
+    self_id: 10000, user_id: 20001, message_id: msgId, time: Math.floor(Date.now() / 1000),
+    sender: { nickname: '测试主人' }, message: [{ type: 'text', data: { text } }],
+  });
 
-  const c1 = await sendCase(201, '用html画个鹈鹕骑自行车，给我文件');
-  assert.equal(c1.tier, 'code');
-  assert.equal(c1.options.timeoutMs, 300000);
+  // 轮次 1：新代码任务 -> 主会话仍是 chat，Neon 在独立无历史会话运行并自动解围栏上传 pelican.html
+  pushMsg(301, '用html画个鹈鹕骑自行车，给我文件');
+  for (let i = 0; i < 160 && uploadedFiles.length < 1; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(chatCalls.length, 1);
+  assert.equal(chatCalls[0].tier, 'chat');
+  assert.equal(codeCalls.length, 1);
+  assert.equal(codeCalls[0].options.chatKey, undefined);
+  assert.equal(codeCalls[0].options.conversationId, '');
+  assert.equal(codeCalls[0].options.timeoutMs, 300000);
+  assert.doesNotMatch(codeCalls[0].prompt, /测试主人/u, '不应将 QQ 聊天记录灌入 Neon');
+  assert.equal(uploadedFiles[0].name, 'pelican.html');
+  assert.equal((await import('node:fs')).readFileSync(new URL(uploadedFiles[0].file), 'utf8'), '<!DOCTYPE html><body>v1-pelican</body>');
 
-  const c2 = await sendCase(202, '帮我写段 Python 快速排序');
-  assert.equal(c2.tier, 'code');
-  assert.equal(c2.options.timeoutMs, 300000);
+  // 轮次 2：在刚才代码上修改 -> 主会话收到已有编程会话提示，CODE_EDIT 复用 neon-conv-001 且只传精简修改要求
+  pushMsg(302, '给刚才那个鹈鹕加上墨镜');
+  for (let i = 0; i < 160 && uploadedFiles.length < 2; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(chatCalls.length, 2);
+  assert.match(chatCalls[1].prompt, /本会话最近已有一份编程会话（文件：pelican\.html/u);
+  assert.equal(codeCalls.length, 2);
+  assert.equal(codeCalls[1].options.conversationId, 'neon-conv-001');
+  assert.match(codeCalls[1].prompt, /给鹈鹕加上墨镜/u);
+  assert.doesNotMatch(codeCalls[1].prompt, /v1-pelican/u, '续改同一 Neon 会话时 delta 提示无需重复塞旧代码');
+  assert.match(codeCalls[1].options.fullPrompt, /v1-pelican/u, 'fullPrompt 保留上一版源码以备会话过期兜底');
+  assert.equal(uploadedFiles[1].name, 'pelican.html');
+  assert.equal((await import('node:fs')).readFileSync(new URL(uploadedFiles[1].file), 'utf8'), '<!DOCTYPE html><body>v2-pelican-sunglasses</body>');
 
-  const c3 = await sendCase(203, '帮我画一个 happy 的动画风猫猫');
-  assert.equal(c3.tier, 'chat');
-  assert.equal(c3.options.timeoutMs, undefined);
-
-  const c4 = await sendCase(204, '帮我整理一份读书笔记文档发我文件');
-  assert.equal(c4.tier, 'chat');
-  assert.equal(c4.options.timeoutMs, 300000);
-
-  const c5 = await sendCase(205, '/pro 帮我写个网页');
-  assert.equal(c5.tier, 'deep');
-  assert.equal(c5.options.timeoutMs, 300000);
+  // 轮次 3：纯代码回复（不要文件）-> 新开 Neon 会话并直接发聊天消息
+  const beforeMsgs = sentMsgs.length;
+  pushMsg(303, '帮我用 Python 写个快排');
+  for (let i = 0; i < 160 && sentMsgs.length <= beforeMsgs; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(codeCalls.length, 3);
+  assert.equal(codeCalls[2].options.conversationId, '');
+  assert.match(sentMsgs.at(-1).message[0].data.text, /def qsort/u);
 });
