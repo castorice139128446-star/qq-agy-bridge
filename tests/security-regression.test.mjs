@@ -617,6 +617,12 @@ test('视频回溯支持 30 分钟窗口、引用其他消息追回原视频，�
     mediaOptions: {
       probeMedia: async () => ({ durationSec: 42, hasAudio: true }),
       slice: async (path) => [path],
+      extractFrames: async (file, _dur, { protect }) => {
+        const out = file.replace(/\.mp4$/u, '-f1.jpg');
+        protect(out);
+        writeFileSync(out, fakePng);
+        return [{ path: out, atSec: 4 }];
+      },
       transcodeAudio: async (_src, out) => {
         writeFileSync(out, Buffer.from('49443303000000000000', 'hex'));
         return out;
@@ -695,4 +701,15 @@ test('视频回溯支持 30 分钟窗口、引用其他消息追回原视频，�
   ]);
   assert.equal(r3.body.media?.videoFiles?.length, 1);
   assert.equal(r3.body.media?.audio, undefined);
+
+  // 4) 普通聊天随手 @ 发视频但未明确要求看视频或听声音 -> 默认只抽几张关键帧截图（frames）
+  now += 60 * 1000;
+  const r4 = await ask(9713, [
+    { type: 'at', data: { qq: '10000' } },
+    { type: 'video', data: { file: 'casual.mp4', url: 'https://example.org/casual.mp4' } },
+    { type: 'text', data: { text: '哈哈这个视频笑死我了' } },
+  ]);
+  assert.equal(r4.body.media?.videoFrames?.length, 1);
+  assert.equal(r4.body.media?.videoFiles, undefined);
+  assert.equal(r4.body.media?.audio, undefined);
 });
