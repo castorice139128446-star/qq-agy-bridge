@@ -455,10 +455,11 @@ export async function extractVideoFrames(file, durationSec, { ffmpeg = 'ffmpeg',
   return frames;
 }
 
-export async function transcodeToMp3(inputFile, outputFile, { ffmpeg = 'ffmpeg', signal } = {}) {
-  await runFfmpegTool(ffmpeg, [
-    '-y', '-loglevel', 'error', '-i', inputFile, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', '-f', 'mp3', outputFile,
-  ], signal, 10000, 1024);
+export async function transcodeToMp3(inputFile, outputFile, { ffmpeg = 'ffmpeg', signal, maxDurationSec = 0 } = {}) {
+  const args = ['-y', '-loglevel', 'error', '-i', inputFile, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k'];
+  if (Number.isFinite(maxDurationSec) && maxDurationSec > 0) args.push('-t', String(maxDurationSec));
+  args.push('-f', 'mp3', outputFile);
+  await runFfmpegTool(ffmpeg, args, signal, maxDurationSec > 0 ? 15000 : 10000, 1024);
   const info = await stat(outputFile);
   if (info.size <= 0 || info.size > maxAudioBytes) throw new Error('语音转码结果无效');
   return outputFile;
@@ -603,19 +604,28 @@ export class MediaService {
     return { images: this.imageViews(saved), release: () => this.releaseImages(leased) };
   }
 
-  async enrich(chatKey, rows, { signal: parent, recentImage, recentMedia, videoMode = 'frames', readFiles = false } = {}) {
+  async enrich(chatKey, rows, { signal: parent, recentImage, recentMedia, recentVideo, videoMode = 'frames', readFiles = false } = {}) {
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(18000), ...(parent ? [parent] : [])]);
     const action = (name, params, customSignal = signal) => this.client.action(name, params, { signal: customSignal });
     const body = {};
     const sources = rows.map((row) => ({ ...row, media: (row.media ?? []).map((part) => (part?.type === 'record' && row.msgId && !part.msgId ? { ...part, msgId: row.msgId } : part)) }));
     const quoted = new Set();
     let missingQuotedImage = false;
+    let missingQuotedVideo = false;
+    let quotedAnchorTs = 0;
+    const quotedReplyParents = [];
     for (const row of rows) {
       if (quoted.size >= 4) break;
       if (!row.replyToMid || quoted.has(row.replyToMid)) continue;
       quoted.add(row.replyToMid);
       const saved = this.store.mediaMessage(chatKey, row.replyToMid);
-      if (saved?.recalled) continue;
+      if (saved?.recalled) {
+        if (/^\[视频/u.test(saved.content ?? '') || saved.media?.some((part) => part?.type === 'video')) missingQuotedVideo = true;
+        continue;
+      }
+      const meta = this.store.mediaMeta?.(chatKey, row.replyToMid);
+      if (meta?.ts > quotedAnchorTs) quotedAnchorTs = meta.ts;
+      if (meta?.replyToMid && !quoted.has(meta.replyToMid)) quotedReplyParents.push(meta.replyToMid);
       const source = {
         msgId: row.replyToMid,
         content: saved?.content ?? '',
@@ -651,6 +661,7 @@ export class MediaService {
         }
       } catch { /* the replied-to message is no longer available */ }
       if (saved && /^\[(?:搜图|画图|表情|图片)/u.test(source.content.trim()) && !source.media.some((part) => part.type === 'image')) missingQuotedImage = true;
+      if (saved && /^\[视频/u.test(source.content.trim()) && !source.media.some((part) => part.type === 'video')) missingQuotedVideo = true;
     }
     const parts = sources.flatMap((row) => row.media ?? []);
     const forwards = await expandForwards(parts.filter((part) => part.type === 'forward'), { action, parseSegments: this.parseSegments });
@@ -664,6 +675,25 @@ export class MediaService {
       parts.push(...fallback.media
         .filter((part) => ['image', 'video', 'record'].includes(part?.type) || (readFiles && part?.type === 'file'))
         .map((part) => (part.type === 'record' && fallback.msg_id && !part.msgId ? { ...part, msgId: fallback.msg_id } : part)));
+    }
+    let videoFallback = null;
+    if (recentVideo && !missingQuotedVideo && !parts.some((part) => part.type === 'video')) {
+      // First follow 1-hop quote chain (e.g. user quoted a comment/reply that itself quoted the video).
+      for (const parentMid of quotedReplyParents) {
+        const parentSaved = this.store.mediaMessage(chatKey, parentMid);
+        if (parentSaved && !parentSaved.recalled && parentSaved.media?.some((part) => part?.type === 'video')) {
+          parts.push(...parentSaved.media.filter((part) => part?.type === 'video'));
+          const parentMeta = this.store.mediaMeta?.(chatKey, parentMid);
+          videoFallback = { id: parentMeta?.id };
+          break;
+        }
+      }
+      if (!videoFallback) {
+        videoFallback = recentVideo({ anchorTs: quotedAnchorTs });
+        if (videoFallback?.media?.length) {
+          parts.push(...videoFallback.media.filter((part) => part?.type === 'video'));
+        }
+      }
     }
     const urls = [...new Set([...sources.flatMap((row) => linksIn(row.content)), ...linksIn(forwards.text),
       ...parts.filter((part) => part.type === 'card').map((part) => part.url).filter(Boolean)])];
@@ -692,7 +722,7 @@ export class MediaService {
         return null;
       }))),
       Promise.all(videoParts.map((part, index) => {
-        const mode = videoMode === 'full' && index === 0 ? 'full' : 'frames';
+        const mode = (videoMode === 'full' || videoMode === 'audio') && index === 0 ? videoMode : 'frames';
         return this.saveVideo(part, avAction, avSignal, leased, scope, mode).catch((error) => {
           if (!this.abort.signal.aborted && !parent?.aborted) this.log.warn(`视频处理失败：${imageFailure(error, avSignal)}`);
           return null;
@@ -714,20 +744,26 @@ export class MediaService {
     if (images.some(Boolean)) body.images = this.imageViews(images, originals);
     if (images.some((entry) => !entry)) body.unavailableImages = images.filter((entry) => !entry).length;
     const okAudios = audios.filter(Boolean);
-    if (okAudios.length) body.audio = okAudios;
+    const videoAudios = qqVideos.filter((entry) => entry?.mode === 'audio' && entry.path)
+      .map(({ path, format, durationSec }) => ({ path, format, ...(durationSec ? { durationSec } : {}), fromVideo: true }));
+    const combinedAudios = [...okAudios, ...videoAudios];
+    if (combinedAudios.length) body.audio = combinedAudios;
     if (audios.some((entry) => !entry)) body.unavailableAudio = audios.filter((entry) => !entry).length;
     const fullVideos = qqVideos.filter((entry) => entry?.mode === 'full').map(({ path, durationSec, hasAudio }) => ({ path, durationSec, hasAudio }));
     const frameVideos = qqVideos.filter((entry) => entry?.mode === 'frames').map(({ durationSec, frames, downgraded }) => ({
       durationSec, frames, ...(downgraded ? { note: '视频较长，已按不同时间点抽取关键帧截图' } : {}),
     }));
+    const silentVideos = qqVideos.filter((entry) => entry?.mode === 'audio' && entry.noAudio)
+      .map(({ durationSec }) => ({ durationSec, hasAudio: false }));
     if (fullVideos.length) body.videoFiles = fullVideos;
     if (frameVideos.length) body.videoFrames = frameVideos;
+    if (silentVideos.length) body.silentVideos = silentVideos;
     if (qqVideos.some((entry) => !entry)) body.unavailableVideos = qqVideos.filter((entry) => !entry).length;
     if (readableFiles.length) body.files = readableFiles;
     if (videoInfo.length) body.videos = videoInfo;
     if (webPages.length) body.webPages = webPages;
     // Known local replies are checked again before sending a generated answer.
-    return { body, originals, release, quoted: [...quoted], recentImageId: fallback?.id };
+    return { body, originals, release, quoted: [...quoted], recentImageId: fallback?.id ?? videoFallback?.id };
   }
 
   async #refreshRkeys(action, signal) {
@@ -1038,6 +1074,32 @@ export class MediaService {
       throw error;
     }
     const info = await this.probeMedia(file, { signal });
+    if (mode === 'audio') {
+      try {
+        if (info.hasAudio === false) {
+          return { mode: 'audio', noAudio: true, durationSec: info.durationSec };
+        }
+        const mp3Out = join(this.dir, randomUUID() + '.mp3');
+        protect(mp3Out);
+        try {
+          await this.transcodeAudio(file, mp3Out, { signal, maxDurationSec: 300 });
+          const audioInfo = await this.probeMedia(mp3Out, { signal });
+          return {
+            mode: 'audio', path: mp3Out, format: 'mp3', fromVideo: true,
+            durationSec: audioInfo.durationSec ?? info.durationSec,
+          };
+        } catch (error) {
+          this.protectedPaths.delete(mp3Out);
+          leased.delete(mp3Out);
+          await unlink(mp3Out).catch(() => {});
+          throw error;
+        }
+      } finally {
+        this.protectedPaths.delete(file);
+        leased.delete(file);
+        await unlink(file).catch(() => {});
+      }
+    }
     const tooLong = info.durationSec !== null && info.durationSec > maxFullVideoSec;
     if (mode === 'full' && !tooLong) {
       return { mode: 'full', path: file, durationSec: info.durationSec, hasAudio: info.hasAudio };

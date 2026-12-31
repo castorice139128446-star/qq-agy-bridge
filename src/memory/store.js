@@ -238,6 +238,29 @@ export class MemoryStore {
     return this.recentMediaMessage(chatKey, senderId, sinceTs, excludedSenders, ['image']);
   }
 
+  recentVideoMessage(chatKey, { sinceTs = 0, anchorTs = 0, excludedSenders = [] } = {}) {
+    readChatKey(chatKey);
+    const excluded = JSON.stringify(excludedSenders);
+    const findIn = (minTs, maxTs) => {
+      const rows = this.query(`SELECT id, sender_id, msg_id, ts, media_json FROM messages
+        WHERE chat_key = ? AND ts >= ? AND (? <= 0 OR ts <= ?) AND recalled = 0 AND is_self = 0 AND local_only = 0
+          AND sender_id NOT IN (SELECT value FROM json_each(?)) AND media_json <> '[]'
+        ORDER BY ts DESC, id DESC`)
+        .iterate(chatKey, minTs, maxTs, maxTs, excluded);
+      for (const row of rows) {
+        let media;
+        try { media = JSON.parse(row.media_json); } catch { continue; }
+        if (Array.isArray(media) && media.some((part) => part?.type === 'video')) return { ...row, media };
+      }
+      return null;
+    };
+    if (anchorTs > 0) {
+      const nearAnchor = findIn(Math.max(0, anchorTs - 10 * 60 * 1000), anchorTs);
+      if (nearAnchor) return nearAnchor;
+    }
+    return findIn(sinceTs, 0);
+  }
+
   mediaMessage(chatKey, msgId) {
     readChatKey(chatKey);
     const row = this.query('SELECT content, recalled, media_json, local_only FROM messages WHERE chat_key = ? AND msg_id = ?').get(chatKey, msgId);
@@ -245,6 +268,13 @@ export class MemoryStore {
     if (row) return { content: row.content, recalled: Boolean(row.recalled), media: JSON.parse(row.media_json) };
     const pending = this.query('SELECT 1 FROM pending_recalls WHERE chat_key = ? AND msg_id = ? AND expires_at > ?').get(chatKey, msgId, this.now());
     if (pending) return { recalled: true };
+  }
+
+  mediaMeta(chatKey, msgId) {
+    readChatKey(chatKey);
+    const row = this.query('SELECT id, reply_to_mid, ts, recalled, local_only FROM messages WHERE chat_key = ? AND msg_id = ?').get(chatKey, msgId);
+    if (!row || row.local_only || row.recalled) return null;
+    return { id: row.id, replyToMid: row.reply_to_mid ?? '', ts: row.ts };
   }
 
   evidenceIntact(chatKey, ids) {

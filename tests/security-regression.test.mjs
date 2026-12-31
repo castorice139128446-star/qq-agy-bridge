@@ -553,3 +553,146 @@ test('启用 brain.code 时主模型通过 CODE_TASK/CODE_EDIT 委派独立 Neon
   assert.equal(codeCalls[2].options.conversationId, '');
   assert.match(sentMsgs.at(-1).message[0].data.text, /def qsort/u);
 });
+
+test('视频回溯支持 30 分钟窗口、引用其他消息追回原视频，以及只听声音提取纯音轨模式', async (t) => {
+  const { dir, cleanup } = tempDir(t);
+  let bridge;
+  let onebotServer;
+  const sockets = new Set();
+  t.after(async () => {
+    await bridge?.stop();
+    for (const socket of sockets) socket.destroy();
+    onebotServer?.closeAllConnections?.();
+    if (onebotServer?.listening) await new Promise((done) => onebotServer.close(done));
+    cleanup();
+  });
+
+  onebotServer = http.createServer((req, res) => {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/get_login_info') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '吉米奈' } }));
+    else if (req.url === '/get_status') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }));
+    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
+  });
+  onebotServer.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (data) => { if ((data[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0])); });
+  });
+  await new Promise((done) => onebotServer.listen(0, '127.0.0.1', done));
+  const mockPort = onebotServer.address().port;
+
+  let now = Date.parse('2026-12-31T15:25:00Z');
+  const fakeMp4 = Buffer.concat([Buffer.from('000000186674797069736f6d', 'hex'), Buffer.alloc(64, 1)]);
+  const fakePng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+    'hex',
+  );
+  const prompts = [];
+  const config = makeConfig({
+    healthPort: 0,
+    bot: { selfId: '10000' },
+    onebot: { wsUrl: `ws://127.0.0.1:${mockPort}`, httpUrl: `http://127.0.0.1:${mockPort}` },
+    access: { ownerIds: ['20001'], groupWhitelist: ['444'] },
+    trigger: { burstDebounceMs: 0, cooldownMs: 0, followUpWindowMs: 0 },
+    rateLimit: { minDelayMs: 0, maxDelayMs: 0 },
+    presence: { enabled: false },
+    webui: { enabled: false },
+    qzoneDaily: { enabled: false },
+    qzoneComments: { enabled: false },
+    groupProactive: { enabled: false },
+    privateCatchup: { enabled: false },
+    reminders: { enabled: false },
+  });
+  bridge = createBridge(config, {
+    root: process.cwd(),
+    dataDir: join(dir, 'video-audio-data'),
+    triggerClock: { now: () => now, setTimeout, clearTimeout },
+    mediaDownload: async (url) => url.endsWith('.mp4')
+      ? { url, body: fakeMp4, type: 'video/mp4' }
+      : { url, body: fakePng, type: 'image/png' },
+    mediaOptions: {
+      probeMedia: async () => ({ durationSec: 42, hasAudio: true }),
+      slice: async (path) => [path],
+      transcodeAudio: async (_src, out) => {
+        writeFileSync(out, Buffer.from('49443303000000000000', 'hex'));
+        return out;
+      },
+    },
+    brain: {
+      policyHealth: () => ({ policyReady: true }),
+      warmup() {},
+      closeSession() {},
+      stop: async () => {},
+      async run(_tier, prompt) {
+        prompts.push(prompt);
+        return { text: '收到' + prompts.length, conversationId: 'conv-va' };
+      },
+    },
+    log: { info() {}, warn() {}, error() {} },
+  });
+  await bridge.start();
+  for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(bridge.health().onebot.ready, true);
+
+  // T=0: 群友发视频；T=+1min: 机器人文字回复；T=+10min: 另一位群友发图片
+  bridge.store.insert({
+    chatKey: 'group:444', scope: 'group', msgId: '9701', senderId: '20011', senderName: '群友甲',
+    content: '[视频]', media: [{ type: 'video', file: 'gun.mp4', url: 'https://example.org/gun.mp4' }], ts: now,
+  });
+  bridge.store.insert({
+    chatKey: 'group:444', scope: 'group', msgId: '9702', senderId: '10000', senderName: '吉米奈', isSelf: true,
+    content: '坏了 这把枪擦完怕不是冲我来的', media: [], ts: now + 60_000,
+  });
+  bridge.store.insert({
+    chatKey: 'group:444', scope: 'group', msgId: '9703', senderId: '20012', senderName: '群友乙',
+    content: '[图片]', media: [{ type: 'image', file: 'pic.png', url: 'https://example.org/pic.png' }], ts: now + 600_000,
+  });
+
+  const ask = async (msgId, segments) => {
+    const before = prompts.length;
+    bridge.client.onEvent({
+      post_type: 'message', message_type: 'group', group_id: 444,
+      self_id: 10000, user_id: 20001, message_id: msgId, time: Math.floor(now / 1000),
+      sender: { nickname: '测试主人' }, message: segments,
+    });
+    for (let i = 0; i < 120 && prompts.length <= before; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(prompts.length, before + 1);
+    const prompt = prompts.at(-1);
+    return { prompt, body: JSON.parse(prompt.split('\n').at(-1)) };
+  };
+
+  // 1) 16 分钟后引用机器人的文字回复并要求听视频声音 -> 跨引用 + 30 分钟窗口找到视频，且走纯音轨模式
+  now += 16 * 60 * 1000;
+  const r1 = await ask(9710, [
+    { type: 'reply', data: { id: '9702' } },
+    { type: 'text', data: { text: '你听听这个视频的声音呢' } },
+  ]);
+  assert.equal(r1.body.media?.videoFiles, undefined);
+  assert.equal(r1.body.media?.videoFrames, undefined);
+  assert.equal(r1.body.media?.audio?.length, 1);
+  assert.equal(r1.body.media?.audio?.[0]?.fromVideo, true);
+  assert.match(r1.prompt, /从视频单独提取的纯音轨/u);
+
+  // 2) 18 分钟后引用别人的图片消息并说“只听刚才那个视频的声音” -> 即使引用消息含图也能追回视频并纯听声
+  now += 2 * 60 * 1000;
+  const r2 = await ask(9711, [
+    { type: 'reply', data: { id: '9703' } },
+    { type: 'at', data: { qq: '10000' } },
+    { type: 'text', data: { text: '只听刚才那个视频的声音' } },
+  ]);
+  assert.equal(r2.body.media?.audio?.[0]?.fromVideo, true);
+  assert.equal(r2.body.media?.videoFiles, undefined);
+
+  // 3) 19 分钟后说“看看刚才那个视频，顺便听听声音” -> 既有看画面又有听声音，走 full 模式传完整 MP4
+  now += 60 * 1000;
+  const r3 = await ask(9712, [
+    { type: 'at', data: { qq: '10000' } },
+    { type: 'text', data: { text: '帮我看看刚才那个视频，顺便听听声音' } },
+  ]);
+  assert.equal(r3.body.media?.videoFiles?.length, 1);
+  assert.equal(r3.body.media?.audio, undefined);
+});

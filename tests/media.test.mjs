@@ -792,6 +792,41 @@ test('QQ 语音支持 get_record 转码与文字兜底，QQ 视频按 full 与 f
   assert.equal(longRes.body.videoFrames.length, 1);
   assert.match(longRes.body.videoFrames[0].note, /较长/u);
   await longRes.release();
+
+  // 5) videoMode=audio 仅提取纯音轨 MP3（支持超过 180s 的视频并删除临时 MP4），无音轨视频标记 silentVideos
+  let transcodeCalls = 0;
+  let probeHasAudio = true;
+  const audioOnlyService = new MediaService(dir, {
+    store: { mediaMessage: () => null },
+    parseSegments,
+    probeMedia: async () => ({ durationSec: 240, hasAudio: probeHasAudio }),
+    transcodeAudio: async (_src, out, { maxDurationSec }) => {
+      transcodeCalls++;
+      assert.equal(maxDurationSec, 300);
+      writeFileSync(out, Buffer.from('49443303000000000000', 'hex'));
+      return out;
+    },
+    download: async (url) => ({ url, body: fakeMp4, type: 'application/octet-stream' }),
+  });
+  const mp4Before = readdirSync(mediaDirectory(dir)).filter((name) => name.endsWith('.mp4')).length;
+  const onlyAudioRes = await audioOnlyService.enrich('group:444', [{ media: [{ type: 'video', file: 'v4.mp4', url: 'https://example.org/v4.mp4' }] }], { videoMode: 'audio' });
+  assert.equal(transcodeCalls, 1);
+  assert.equal(onlyAudioRes.body.videoFiles, undefined);
+  assert.equal(onlyAudioRes.body.videoFrames, undefined);
+  assert.equal(onlyAudioRes.body.audio.length, 1);
+  assert.equal(onlyAudioRes.body.audio[0].fromVideo, true);
+  assert.equal(onlyAudioRes.body.audio[0].format, 'mp3');
+  assert(existsSync(onlyAudioRes.body.audio[0].path));
+  assert.equal(readdirSync(mediaDirectory(dir)).filter((name) => name.endsWith('.mp4')).length, mp4Before);
+  await onlyAudioRes.release();
+
+  probeHasAudio = false;
+  const silentRes = await audioOnlyService.enrich('group:444', [{ media: [{ type: 'video', file: 'v5.mp4', url: 'https://example.org/v5.mp4' }] }], { videoMode: 'audio' });
+  assert.equal(transcodeCalls, 1);
+  assert.equal(silentRes.body.audio, undefined);
+  assert.equal(silentRes.body.silentVideos.length, 1);
+  assert.equal(silentRes.body.silentVideos[0].hasAudio, false);
+  await silentRes.release();
 });
 
 test('多帧 GIF 动图自动抽四帧关键帧，保留原 GIF 供收藏，视频号 SPA 页提取 meta 与 JSON-LD 文字', async (t) => {
