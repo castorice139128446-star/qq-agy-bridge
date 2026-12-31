@@ -90,7 +90,8 @@ export function buildFallbackContent(prompt, fallbackMedia, mediaDir, tierName =
       const base = view.handle || '图片';
       const tileTotal = view.tiles ?? view.total;
       const suffix = view.gifFrame ? ` 动图第${view.gifFrame}帧` : view.tile && tileTotal ? ` 第${view.tile}/${tileTotal}片` : '';
-      tryAttach(view.path, `[附图 ${base}${suffix}]`);
+      const origin = view.quoted ? (view.fromSelf ? ' 引用你自己之前发过的图' : view.by ? ` 引用 ${view.by} 之前发的图` : ' 引用历史图') : '';
+      tryAttach(view.path, `[附图 ${base}${suffix}${origin}]`);
     }
   }
   const videoFrames = fallbackMedia.videoFrames ?? [];

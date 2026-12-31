@@ -351,10 +351,10 @@ qq-agy-bridge/
 ├── scripts/
 │   └── import-sticker-pack.mjs       # 本地表情包批量导入工具
 ├── src/                              # 桥接核心源码（零 npm 依赖）
-└── tests/                            # 27 个测试文件，416 项零依赖原生测试
+└── tests/                            # 27 个测试文件，417 项零依赖原生测试
 ```
 
-运行全部 416 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
+运行全部 417 项测试（基于本地回环端口与 Mock，无需真实 QQ 或网络）：
 
 ```bash
 npm test

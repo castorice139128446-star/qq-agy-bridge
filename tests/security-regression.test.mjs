@@ -713,3 +713,138 @@ test('视频回溯支持 30 分钟窗口、引用其他消息追回原视频，�
   assert.equal(r4.body.media?.videoFiles, undefined);
   assert.equal(r4.body.media?.audio, undefined);
 });
+
+test('引用机器人自己的图或他人历史图时，focus 与 media.images 明确标出引用来源与原作者且不误触发收藏自己表情', async (t) => {
+  const { dir, cleanup } = tempDir(t);
+  let bridge;
+  let onebotServer;
+  const sockets = new Set();
+  t.after(async () => {
+    await bridge?.stop();
+    for (const socket of sockets) socket.destroy();
+    onebotServer?.closeAllConnections?.();
+    if (onebotServer?.listening) await new Promise((done) => onebotServer.close(done));
+    cleanup();
+  });
+
+  onebotServer = http.createServer((req, res) => {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/get_login_info') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '吉米奈' } }));
+    else if (req.url === '/get_status') res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }));
+    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: Date.now() } }));
+  });
+  onebotServer.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (data) => { if ((data[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0])); });
+  });
+  await new Promise((done) => onebotServer.listen(0, '127.0.0.1', done));
+  const mockPort = onebotServer.address().port;
+
+  const fakePng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+    'hex',
+  );
+  const prompts = [];
+  const config = makeConfig({
+    healthPort: 0,
+    bot: { selfId: '10000' },
+    onebot: { wsUrl: `ws://127.0.0.1:${mockPort}`, httpUrl: `http://127.0.0.1:${mockPort}` },
+    access: { ownerIds: ['20001'], groupWhitelist: ['444'] },
+    trigger: { burstDebounceMs: 0, cooldownMs: 0, followUpWindowMs: 0 },
+    rateLimit: { minDelayMs: 0, maxDelayMs: 0 },
+    presence: { enabled: false },
+    webui: { enabled: false },
+    qzoneDaily: { enabled: false },
+    qzoneComments: { enabled: false },
+    groupProactive: { enabled: false },
+    privateCatchup: { enabled: false },
+    reminders: { enabled: false },
+  });
+  bridge = createBridge(config, {
+    root: process.cwd(),
+    dataDir: join(dir, 'quote-origin-data'),
+    mediaDownload: async (url) => ({ url, body: fakePng, type: 'image/png' }),
+    mediaOptions: { slice: async (path) => [path] },
+    brain: {
+      policyHealth: () => ({ policyReady: true }),
+      warmup() {},
+      closeSession() {},
+      stop: async () => {},
+      async run(_tier, prompt) {
+        prompts.push(prompt);
+        return { text: '收到' + prompts.length, conversationId: 'conv-quote-origin' };
+      },
+    },
+    log: { info() {}, warn() {}, error() {} },
+  });
+  await bridge.start();
+  for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
+
+  const sendGroup = async (msgId, userId, nickname, segments) => {
+    const before = prompts.length;
+    bridge.client.onEvent({
+      post_type: 'message', message_type: 'group', group_id: 444,
+      self_id: 10000, user_id: userId, message_id: msgId, time: Math.floor(Date.now() / 1000),
+      sender: { nickname }, message: segments,
+    });
+    for (let i = 0; i < 120 && prompts.length <= before; i++) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(prompts.length, before + 1);
+    const prompt = prompts.at(-1);
+    return { prompt, body: JSON.parse(prompt.split('\n').at(-1)) };
+  };
+
+  // 首轮建立续聊会话（确保后续走 delta 分支）
+  await sendGroup(9800, 20011, '群友甲', [{ type: 'at', data: { qq: '10000' } }, { type: 'text', data: { text: '新年好' } }]);
+
+  // 写入机器人自己发的表情图 + 群友甲发的历史图片
+  const baseTs = Date.now();
+  bridge.store.insert({
+    chatKey: 'group:444', scope: 'group', msgId: '9801', senderId: '10000', senderName: '吉米奈', isSelf: true,
+    content: '[表情: 震撼美味]', media: [{ type: 'image', file: 'self.png', url: 'https://example.org/self.png' }], ts: baseTs,
+  });
+  bridge.store.insert({
+    chatKey: 'group:444', scope: 'group', msgId: '9802', senderId: '20011', senderName: '群友甲',
+    content: '[图片]', media: [{ type: 'image', file: 'ss.png', url: 'https://example.org/ss.png' }], ts: baseTs + 1000,
+  });
+
+  // 1) 群友甲引用机器人自己的表情图 -> delta.focus 带引用、[我]吉米奈；media.images 标 quoted+fromSelf+by=我；不提示收藏自己表情
+  const qSelf = await sendGroup(9810, 20011, '群友甲', [
+    { type: 'reply', data: { id: '9801' } },
+    { type: 'at', data: { qq: '10000' } },
+    { type: 'text', data: { text: '新的一年也要一起玩啊' } },
+  ]);
+  assert.match(qSelf.body.focus[0], /↳ 引用 .*\[我\]吉米奈/u);
+  assert.equal(qSelf.body.media.images[0][0].quoted, true);
+  assert.equal(qSelf.body.media.images[0][0].fromSelf, true);
+  assert.equal(qSelf.body.media.images[0][0].by, '我');
+  assert.match(qSelf.prompt, /标有 quoted: true 的图是对方引用的历史图片/u);
+  assert.doesNotMatch(qSelf.prompt, /\[\[COLLECT_STICKER:/u);
+
+  // 2) 群友乙引用群友甲之前发的图片 -> delta.focus 带引用群友甲；media.images 标 quoted+by=群友甲，不是群友乙发的
+  const qOther = await sendGroup(9811, 20012, '群友乙', [
+    { type: 'reply', data: { id: '9802' } },
+    { type: 'at', data: { qq: '10000' } },
+    { type: 'text', data: { text: '这啥啊' } },
+  ]);
+  assert.match(qOther.body.focus[0], /↳ 引用 .*群友甲/u);
+  assert.equal(qOther.body.media.images[0][0].quoted, true);
+  assert.equal(qOther.body.media.images[0][0].fromSelf, undefined);
+  assert.equal(qOther.body.media.images[0][0].by, '群友甲');
+
+  // 3) 备用模型多模态附图标签同步标明引用来源
+  const mediaDir = join(dir, 'quote-origin-data', 'sandbox-cwd', 'media');
+  const testPng = join(mediaDir, 'fallback-origin.png');
+  mkdirSync(mediaDir, { recursive: true });
+  writeFileSync(testPng, fakePng);
+  const fbParts = buildFallbackContent('看图', {
+    images: [[{ handle: 'img1', path: testPng, quoted: true, fromSelf: true, by: '我' }],
+      [{ handle: 'img2', path: testPng, quoted: true, by: '群友甲' }]],
+  }, mediaDir, 'chat');
+  assert(fbParts.some((p) => p.type === 'text' && p.text.includes('引用你自己之前发过的图')));
+  assert(fbParts.some((p) => p.type === 'text' && p.text.includes('引用 群友甲 之前发的图')));
+});

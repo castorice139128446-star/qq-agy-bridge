@@ -221,7 +221,7 @@ export class MemoryStore {
   recentMediaMessage(chatKey, senderId, sinceTs, excludedSenders = [], types = ['image']) {
     readChatKey(chatKey);
     const allowed = new Set(types);
-    const rows = this.query(`SELECT id, sender_id, msg_id, ts, media_json FROM messages
+    const rows = this.query(`SELECT id, sender_id, sender_name, msg_id, ts, media_json FROM messages
       WHERE chat_key = ? AND ts >= ? AND recalled = 0 AND is_self = 0 AND local_only = 0
         AND sender_id NOT IN (SELECT value FROM json_each(?)) AND media_json <> '[]'
       ORDER BY (sender_id = ?) DESC, ts DESC, id DESC`)
@@ -272,9 +272,12 @@ export class MemoryStore {
 
   mediaMeta(chatKey, msgId) {
     readChatKey(chatKey);
-    const row = this.query('SELECT id, reply_to_mid, ts, recalled, local_only FROM messages WHERE chat_key = ? AND msg_id = ?').get(chatKey, msgId);
+    const row = this.query('SELECT id, reply_to_mid, ts, is_self, sender_id, sender_name, recalled, local_only FROM messages WHERE chat_key = ? AND msg_id = ?').get(chatKey, msgId);
     if (!row || row.local_only || row.recalled) return null;
-    return { id: row.id, replyToMid: row.reply_to_mid ?? '', ts: row.ts };
+    return {
+      id: row.id, replyToMid: row.reply_to_mid ?? '', ts: row.ts,
+      isSelf: Boolean(row.is_self), senderId: row.sender_id ?? '', senderName: row.sender_name ?? '',
+    };
   }
 
   evidenceIntact(chatKey, ids) {

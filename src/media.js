@@ -587,10 +587,19 @@ export class MediaService {
   }
 
   imageViews(saved, originals = new Map()) {
-    return saved.filter(Boolean).map(({ original, views }) => {
+    return saved.filter(Boolean).map(({ original, views, origin }) => {
       const handle = 'img' + (originals.size + 1);
       originals.set(handle, original);
-      return views.map((view, index) => ({ ...view, handle, ...(index === 0 ? { originalPath: original } : {}) }));
+      const originFields = origin ? {
+        ...(origin.quoted ? { quoted: true } : {}),
+        ...(origin.fromSelf ? { fromSelf: true } : {}),
+        ...(origin.by ? { by: origin.by } : {}),
+        ...(origin.fromRecent ? { fromRecent: true } : {}),
+      } : {};
+      return views.map((view, index) => ({
+        ...view, handle,
+        ...(index === 0 ? { originalPath: original, ...originFields } : {}),
+      }));
     });
   }
 
@@ -608,7 +617,17 @@ export class MediaService {
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(18000), ...(parent ? [parent] : [])]);
     const action = (name, params, customSignal = signal) => this.client.action(name, params, { signal: customSignal });
     const body = {};
-    const sources = rows.map((row) => ({ ...row, media: (row.media ?? []).map((part) => (part?.type === 'record' && row.msgId && !part.msgId ? { ...part, msgId: row.msgId } : part)) }));
+    const tagImage = (part, origin) => (part?.type === 'image' && origin ? { ...part, _origin: origin } : part);
+    const sources = rows.map((row) => {
+      const directOrigin = row.isSelf ? { fromSelf: true, by: '我' } : row.senderName ? { by: row.senderName } : null;
+      return {
+        ...row,
+        media: (row.media ?? []).map((part) => {
+          const withMsg = part?.type === 'record' && row.msgId && !part.msgId ? { ...part, msgId: row.msgId } : part;
+          return tagImage(withMsg, directOrigin);
+        }),
+      };
+    });
     const quoted = new Set();
     let missingQuotedImage = false;
     let missingQuotedVideo = false;
@@ -626,10 +645,17 @@ export class MediaService {
       const meta = this.store.mediaMeta?.(chatKey, row.replyToMid);
       if (meta?.ts > quotedAnchorTs) quotedAnchorTs = meta.ts;
       if (meta?.replyToMid && !quoted.has(meta.replyToMid)) quotedReplyParents.push(meta.replyToMid);
+      const quoteOrigin = {
+        quoted: true,
+        ...(meta?.isSelf ? { fromSelf: true, by: '我' } : meta?.senderName ? { by: meta.senderName } : {}),
+      };
       const source = {
         msgId: row.replyToMid,
         content: saved?.content ?? '',
-        media: (saved?.media ?? []).map((part) => (part?.type === 'record' && !part.msgId ? { ...part, msgId: row.replyToMid } : part)),
+        media: (saved?.media ?? []).map((part) => {
+          const withMsg = part?.type === 'record' && !part.msgId ? { ...part, msgId: row.replyToMid } : part;
+          return tagImage(withMsg, quoteOrigin);
+        }),
       };
       if (saved) {
         sources.push(source);
@@ -645,6 +671,12 @@ export class MediaService {
         const sender = remote?.sender?.user_id ?? remote?.user_id;
         const peer = scope === 'group' ? remote?.group_id : String(sender) === row.selfId ? remote?.target_id : sender;
         if (chatKey === scope + ':' + String(peer)) {
+          const remoteIsSelf = Boolean(meta?.isSelf) || (Boolean(row.selfId) && String(sender) === row.selfId);
+          const remoteName = meta?.senderName || clean(remote?.sender?.card || remote?.sender?.nickname, 50) || '';
+          const resolvedOrigin = {
+            quoted: true,
+            ...(remoteIsSelf ? { fromSelf: true, by: '我' } : remoteName ? { by: remoteName } : {}),
+          };
           const segments = this.parseSegments(remote.message ?? remote.raw_message);
           source.content ||= segments.filter((seg) => seg.type === 'text').map((seg) => seg.data?.text ?? '').join(' ');
           source.media = segments.map(({ type, data }) => {
@@ -652,10 +684,10 @@ export class MediaService {
             if (type === 'image') {
               const localPath = [data?.url, data?.file].find((value) => typeof value === 'string'
                 && value.startsWith('file://') && safeLocalImagePath(this.dataDir, value));
-              if (localPath) return { type, ...part, localPath };
+              if (localPath) return tagImage({ type, ...part, localPath }, resolvedOrigin);
             }
             if (part?.type === 'record') return { ...part, msgId: row.replyToMid };
-            return part;
+            return tagImage(part, resolvedOrigin);
           }).filter(Boolean);
           if (!saved) sources.push(source);
         }
@@ -672,9 +704,13 @@ export class MediaService {
     const fallback = !missingQuotedImage && !hasPrimaryMedia && sources.length === rows.length + quoted.size
       ? (recentMedia?.() ?? recentImage?.()) : null;
     if (fallback) {
+      const recentOrigin = { fromRecent: true, ...(fallback.sender_name ? { by: fallback.sender_name } : {}) };
       parts.push(...fallback.media
         .filter((part) => ['image', 'video', 'record'].includes(part?.type) || (readFiles && part?.type === 'file'))
-        .map((part) => (part.type === 'record' && fallback.msg_id && !part.msgId ? { ...part, msgId: fallback.msg_id } : part)));
+        .map((part) => {
+          const withMsg = part.type === 'record' && fallback.msg_id && !part.msgId ? { ...part, msgId: fallback.msg_id } : part;
+          return tagImage(withMsg, recentOrigin);
+        }));
     }
     let videoFallback = null;
     if (recentVideo && !missingQuotedVideo && !parts.some((part) => part.type === 'video')) {
@@ -877,7 +913,7 @@ export class MediaService {
     }
     const tiles = await this.slice(file, { signal, protect });
     const animatedGif = kind === 'gif' && tiles.length > 1;
-    return { original: file, views: tiles.map((path, index) => ({
+    return { original: file, ...(part._origin ? { origin: part._origin } : {}), views: tiles.map((path, index) => ({
       path, ...(animatedGif ? { gifFrame: index + 1, gifFrames: tiles.length }
         : tiles.length > 1 ? { tile: index + 1, tiles: tiles.length } : { file: basename(path) }),
     })) };

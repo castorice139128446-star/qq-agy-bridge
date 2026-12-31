@@ -357,16 +357,21 @@ export class MemoryManager {
       ...crossRecentRows.map((row) => row.id), ...crossDiaryEvidence,
     ]);
     for (const row of focusRows) if (row.id < freshFromId) fullEvidence.add(row.id);
-    const fresh = rows.map((row) => {
+    const quotedEvidence = [];
+    const formatWithQuote = (row, budget = 500, quoteBudget = 160) => {
       const quoted = row.reply_to_mid && this.store.byMid(chatKey, row.reply_to_mid);
-      if (quoted && quoted.id < freshFromId) fullEvidence.add(quoted.id);
-      return format(row) + (quoted ? ` ↳ 引用 ${format(quoted, 160)}` : '');
-    });
+      if (quoted) {
+        if (quoted.id < freshFromId) fullEvidence.add(quoted.id);
+        quotedEvidence.push(quoted.id);
+      }
+      return format(row, budget) + (quoted ? ` ↳ 引用 ${format(quoted, quoteBudget)}` : row.reply_to_mid ? ` ↳ 引用 #${row.reply_to_mid}` : '');
+    };
+    const fresh = rows.map((row) => formatWithQuote(row));
     const groupProfile = clip(this.visibleLines(chatKey, join(folder, 'GROUP.md')).join('\n').trim(), this.settings.maxGroupProfileBytes);
     const full = {
       chat, groupProfile,
       users, diary, fresh, recall: recall.map((row) => formatRecall(row, crossChatMemory, this.knownBots)),
-      focus: focusRows.map((row) => format(row, 750)),
+      focus: focusRows.map((row) => formatWithQuote(row, 750, 160)),
     };
     if (crossRecentRows.length) full.crossChatRecent = crossRecentRows.map((row) => formatRecall(row, true, this.knownBots));
     if (crossChatDiary.length) full.crossChatDiary = crossChatDiary;
@@ -388,7 +393,7 @@ export class MemoryManager {
     const deltaFresh = [];
     let freshChars = 0;
     for (const row of newRows.toReversed()) {
-      const line = format(row) + (row.reply_to_mid ? ` ↳ 引用 #${row.reply_to_mid}` : '');
+      const line = formatWithQuote(row, 500, 120);
       if (freshChars + line.length + 1 > 12000) break;
       freshChars += line.length + 1;
       deltaFresh.push(line);
@@ -419,6 +424,7 @@ export class MemoryManager {
     if (Object.keys(changedUsers).length) delta.users = changedUsers;
     const evidenceIds = [...new Set([...knownEvidence, ...userEvidence, ...newRecall.map((row) => row.id),
       ...newCrossRows.map((row) => row.id), ...crossDiaryEvidence, ...preceding.map((row) => row.id),
+      ...quotedEvidence.filter((id) => id < deltaFromId),
       ...focusRows.filter((row) => row.id < deltaFromId).map((row) => row.id)])];
     const deltaMemory = { crossChatMemory, freshFromId: deltaFromId, evidenceIds, groupHash, diaryHash, crossDiaryHash, userHashes: deltaUserHashes };
     return { lastSeenMsgId, full, fullMemory, delta, deltaMemory, keywordText };

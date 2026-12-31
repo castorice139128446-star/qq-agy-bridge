@@ -439,6 +439,7 @@ export function createBridge(config, {
     const preceding = memory.wakeContext(chatKey, rows);
     const precedingMedia = preceding.map((row) => ({
       content: row.content, media: safeParseMedia(row.media_json), replyToMid: row.reply_to_mid, selfId,
+      senderName: row.sender_name, isSelf: Boolean(row.is_self),
     }));
     const triggerUser = (followUpOnly ? rows : triggers.map(({ message }) => message)).findLast((row) => !gate.isKnownBot(row.senderId));
     const humanRows = rows.filter((row) => !gate.isKnownBot(row.senderId));
@@ -497,7 +498,8 @@ export function createBridge(config, {
     reply: async (chatKey, focus, signal) => {
       const session = store.session(chatKey);
       const rows = focus.map((row) => ({
-        msgId: row.msg_id, senderId: row.sender_id, text: row.content, content: row.content,
+        msgId: row.msg_id, senderId: row.sender_id, senderName: row.sender_name, isSelf: Boolean(row.is_self),
+        text: row.content, content: row.content,
         media: safeParseMedia(row.media_json), replyToMid: row.reply_to_mid ?? '', selfId,
       }));
       const enriched = await media.enrich(chatKey, rows, { signal, videoMode: 'frames', readFiles: false });
@@ -583,10 +585,12 @@ export function createBridge(config, {
       }
     }
     const stickerInstructions = [];
-    if (canCollect && enriched.originals.size) {
+    const hasCollectibleImage = enriched.originals.size > 0
+      && (!enriched.body.images?.length || enriched.body.images.some((group) => !group[0]?.fromSelf));
+    if (canCollect && hasCollectibleImage) {
       const guidance = groupTurn
-        ? '只收藏本轮真正有梗或能表达情绪的原图，跳过普通截图、文档和隐私内容。'
-        : '私聊可收藏明显的梗图、表情包或对方明确要求保存的原图。即使对方要求也要跳过私人照片、截图、凭据、文档和隐私内容。';
+        ? '只收藏本轮真正有梗或能表达情绪的原图，跳过普通截图、文档和隐私内容（不要收藏标有 fromSelf: true 的你自己的图）。'
+        : '私聊可收藏明显的梗图、表情包或对方明确要求保存的原图。即使对方要求也要跳过私人照片、截图、凭据、文档和隐私内容（不要收藏标有 fromSelf: true 的你自己的图）。';
       stickerInstructions.push(guidance + '可在回复末尾单独一行写 [[COLLECT_STICKER: img1 | 简短描述 | 标签1,标签2]]，编号用 media.images 的 handle。要马上演示刚收藏的图，可用同一个 handle 写 [[SEND_STICKER: img1]]。');
     }
     const repeatSticker = rows.some((row) => /来一遍|演示一遍|再发|再来|再甩/u.test(row.text)) && stickers?.lastUsed(chatKey);
@@ -615,7 +619,9 @@ export function createBridge(config, {
       ? '你刚在这个群发过言，现在处于盯群跟进观察期（默认 1 分钟）。先判断本轮 focus 的新消息是不是接着对你说的，或在承接你刚才参与的话题。如果是，直接自然接话。群友彼此聊天、话题已结束或拿不准时，只输出单独一行 [[NO_REPLY]]，不要加字、发表情、收藏、画图或传文件。'
       : '';
     const hasAnimatedGif = enriched.body.images?.some((group) => group.some((item) => item.gifFrame));
+    const hasQuotedImage = enriched.body.images?.some((group) => group[0]?.quoted);
     const avToolHints = [
+      hasQuotedImage ? 'media.images 里标有 quoted: true 的图是对方引用的历史图片（并非此刻新发或偷发的图），by 字段标明了原图原作者（by 为“我”或 fromSelf 为 true 表示原图是你自己之前发的图，不是对方发的）。' : '',
       hasAnimatedGif ? '标有 gifFrame 的多张图片是从同一张动图 GIF 抽取的不同时间帧，按顺序看动画过程即可。' : '',
       enriched.body.audio?.length ? '可用 read_file 听本轮 media.audio 里的语音或视频音轨文件（若有 transcript 可直接参考转写内容）。' : '',
       enriched.body.audio?.some((item) => item.fromVideo) ? 'media.audio 里带 fromVideo: true 的文件是从视频单独提取的纯音轨，用 read_file 听声音内容回应即可（本轮只听了声音未加载画面，不要编造没看到的画面细节）。' : '',
