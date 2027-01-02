@@ -493,7 +493,7 @@ export async function sliceScreenshot(file, { python = defaultPython, signal, pr
   try {
     const count = Number(await runPillow(python, [slicer, file, prefix], signal, 5000));
     if (count === 0) return [file];
-    if (![2, 3, 4].includes(count)) throw new Error('截图分图数量无效');
+    if (![1, 2, 3, 4].includes(count)) throw new Error('截图分图数量无效');
     const tiles = candidates.slice(0, count);
     for (const path of tiles) if ((await stat(path)).size > maxImageBytes) throw new Error('截图分图过大');
     return tiles;

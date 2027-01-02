@@ -195,7 +195,7 @@ export class MemoryStore {
 
   groupHumanTail(chatKey, afterId, botIds, limit, sinceTs = 0) {
     if (readChatKey(chatKey).scope !== 'group') return [];
-    return this.query('SELECT id, msg_id, sender_id, content, media_json, reply_to_mid FROM messages ' + newGroupHumans + ' ORDER BY id DESC LIMIT ?')
+    return this.query('SELECT id, msg_id, sender_id, sender_name, ts, content, media_json, reply_to_mid FROM messages ' + newGroupHumans + ' ORDER BY id DESC LIMIT ?')
       .all(chatKey, afterId, JSON.stringify(botIds), sinceTs, limit).reverse();
   }
 
@@ -212,10 +212,10 @@ export class MemoryStore {
       ORDER BY id DESC LIMIT 2`).all(chatKey, anchor.sender_id, anchor.ts - recentMs, anchor.ts, lastReply, anchor.id, JSON.stringify(excluded));
   }
 
-  annotateSelf(chatKey, msgId, senderId, content, replyTarget = '') {
+  annotateSelf(chatKey, msgId, senderId, content, replyTarget = '', replyToMid = '') {
     readChatKey(chatKey);
-    return this.query("UPDATE messages SET content = coalesce(?, content), reply_target = coalesce(nullif(?, ''), reply_target) WHERE chat_key = ? AND msg_id = ? AND sender_id = ? AND is_self = 1 AND local_only = 0")
-      .run(content, replyTarget, chatKey, msgId, senderId).changes > 0;
+    return this.query("UPDATE messages SET content = coalesce(?, content), reply_target = coalesce(nullif(?, ''), reply_target), reply_to_mid = coalesce(nullif(?, ''), reply_to_mid) WHERE chat_key = ? AND msg_id = ? AND sender_id = ? AND is_self = 1 AND local_only = 0")
+      .run(content, replyTarget, replyToMid, chatKey, msgId, senderId).changes > 0;
   }
 
   recentMediaMessage(chatKey, senderId, sinceTs, excludedSenders = [], types = ['image']) {

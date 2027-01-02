@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { makeConfig, makeLogger } from '../src/config.js';
-import { messageId, normalizeEvent, normalizeHistoryEvent, OneBotClient, outgoingBubbles, parseSegments, SendQueue, splitText } from '../src/onebot.js';
+import { messageId, normalizeEvent, normalizeHistoryEvent, OneBotClient, outgoingBubbles, parseSegments, SendQueue, splitText, validReplyMid } from '../src/onebot.js';
 import { lookupQqFaceId, splitTextWithQqFaces } from '../src/qq-faces.js';
 
 const group = { self_id: 12345, post_type: 'message', message_type: 'group', group_id: 444, user_id: 23456, message_id: -88, sender: { card: '小熊', nickname: '备用' } };
@@ -465,5 +465,48 @@ test('出站 [表情:名称] 自动转为 QQ 原生 face 消息段，保留代�
   assert.equal(await queue.send('group:444', '收到了[表情:赞]'), true);
   assert.equal(sent[1].msgId, '-55');
   assert.equal(sent[1].content, '收到了[表情:赞]');
+  assert.deepEqual(logs, ['发送超时但已确认送达 group:444']);
+});
+
+test('OneBot 出站 reply 引用段仅附在首气泡、不污染正文，且支持超时回查送达', async (t) => {
+  assert.equal(validReplyMid('-35450173'), '-35450173');
+  assert.equal(validReplyMid('9001'), '9001');
+  for (const bad of ['', '0', '-0', 'poke:abc', '123abc', null]) assert.equal(validReplyMid(bad), '');
+
+  assert.deepEqual(outgoingBubbles([{ type: 'reply', data: { id: '-88' } }, text('第一段第二段')], 'group', 3), [
+    [{ type: 'reply', data: { id: '-88' } }, text('第一段')],
+    [text('第二段')],
+  ]);
+  assert.deepEqual(outgoingBubbles([{ type: 'reply', data: { id: '88' } }], 'group'), []);
+  assert.throws(() => outgoingBubbles([{ type: 'reply', data: { id: '0' } }, text('hi')], 'group'), /无效出站引用/u);
+
+  const calls = [];
+  const { queue, sent, logs } = echoQueue(t, async (name, params) => {
+    calls.push([name, params]);
+    if (name === 'send_group_msg' && calls.length === 2) throw new Error('OneBot 失败（超时）');
+    if (name === 'get_group_msg_history') {
+      return {
+        messages: [{
+          post_type: 'message', message_type: 'group', group_id: 444, user_id: 12345,
+          message_id: -66, time: sendTime / 1000,
+          message: [{ type: 'reply', data: { id: '-12' } }, text('接上那句')],
+        }],
+      };
+    }
+    return { message_id: calls.length };
+  });
+
+  assert.equal(await queue.send('group:444', '引用回复', () => true, '20011', { replyToMid: '-12' }), true);
+  assert.deepEqual(calls[0], ['send_group_msg', {
+    group_id: '444',
+    message: [{ type: 'reply', data: { id: '-12' } }, text('引用回复')],
+  }]);
+  assert.equal(sent[0].content, '引用回复');
+  assert.equal(sent[0].replyToMid, '-12');
+
+  assert.equal(await queue.send('group:444', '接上那句', () => true, '20011', { replyToMid: '-12' }), true);
+  assert.equal(sent[1].msgId, '-66');
+  assert.equal(sent[1].content, '接上那句');
+  assert.equal(sent[1].replyToMid, '-12');
   assert.deepEqual(logs, ['发送超时但已确认送达 group:444']);
 });

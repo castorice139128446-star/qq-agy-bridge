@@ -848,3 +848,178 @@ test('引用机器人自己的图或他人历史图时，focus 与 media.images 
   assert(fbParts.some((p) => p.type === 'text' && p.text.includes('引用你自己之前发过的图')));
   assert(fbParts.some((p) => p.type === 'text' && p.text.includes('引用 群友甲 之前发的图')));
 });
+
+test('群聊插队自动带 QQ 引用、多发言巡视支持 REPLY_TO、跟进提示动态同步时长且过滤机器人用户画像', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'qq-agy-quote-bot-profile-'));
+  let bridge;
+  const sends = [];
+  const sockets = new Set();
+  const onebotServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      if (req.url === '/send_group_msg') sends.push(body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const data = req.url === '/get_login_info' ? { user_id: 10000 }
+        : req.url === '/get_status' ? { online: true, good: true }
+        : req.url === '/send_group_msg' ? { message_id: 9900 + sends.length }
+        : {};
+      res.end(JSON.stringify({ status: 'ok', retcode: 0, data }));
+    });
+  });
+  onebotServer.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.on('data', (data) => { if ((data[0] & 0x0f) === 8) socket.end(Buffer.from([0x88, 0])); });
+  });
+  t.after(async () => {
+    await bridge?.stop();
+    for (const socket of sockets) socket.destroy();
+    onebotServer.closeAllConnections?.();
+    await new Promise((r) => onebotServer.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((r) => onebotServer.listen(0, '127.0.0.1', r));
+  const mockPort = onebotServer.address().port;
+
+  const dataDir = join(dir, 'data');
+  const usersDir = join(dataDir, 'memory', 'users');
+  mkdirSync(usersDir, { recursive: true });
+  // 模拟历史上误给已知机器人和忽略机器人写入的画像，以及真实人类的画像
+  writeFileSync(join(usersDir, '20099.md'), '- 兴趣爱好：会画画\n', 'utf8');
+  writeFileSync(join(usersDir, '20098.md'), '- 兴趣爱好：被忽略机器人\n', 'utf8');
+  writeFileSync(join(usersDir, '20011.md'), '- 喜好：爱喝乌龙茶\n', 'utf8');
+
+  let clockNow = Date.now();
+  const timers = new Map();
+  let nextTimer = 1;
+  const clock = {
+    now: () => clockNow,
+    setTimeout(fn, ms) {
+      const id = nextTimer++;
+      timers.set(id, { at: clockNow + Math.max(0, ms), fn });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    advance(ms) {
+      clockNow += ms;
+      for (const [id, item] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+        if (item.at <= clockNow && timers.delete(id)) item.fn();
+      }
+    },
+  };
+
+  const prompts = [];
+  let holdTurn2 = null;
+  let turn2Started = null;
+  const config = makeConfig({
+    healthPort: 0,
+    bot: { selfId: '10000' },
+    onebot: { wsUrl: `ws://127.0.0.1:${mockPort}`, httpUrl: `http://127.0.0.1:${mockPort}` },
+    access: { ownerIds: ['20001'], groupWhitelist: ['444'] },
+    trigger: {
+      burstDebounceMs: 0, cooldownMs: 0, followUpWindowMs: 120000, followUpDebounceMs: 1000,
+      knownBotIds: ['20099'], ignoreBotIds: ['20098'],
+    },
+    groupProactive: { enabled: true, startupDelayMs: 5000, intervalMs: 60000, minHumanMessages: 1, maxMessageAgeMs: 180000, minGapAfterBotMs: 60000 },
+    rateLimit: { minDelayMs: 0, maxDelayMs: 0 },
+    presence: { enabled: false },
+    webui: { enabled: false },
+    qzoneDaily: { enabled: false },
+    qzoneComments: { enabled: false },
+    privateCatchup: { enabled: false },
+    reminders: { enabled: false },
+  });
+
+  bridge = createBridge(config, {
+    root: process.cwd(),
+    dataDir,
+    triggerClock: clock,
+    groupProactiveClock: clock,
+    brain: {
+      policyHealth: () => ({ policyReady: true }),
+      warmup() {},
+      closeSession() {},
+      stop: async () => {},
+      async run(_tier, prompt) {
+        prompts.push(prompt);
+        if (prompts.length === 1) return { text: '直接回不重复引用', conversationId: 'conv-q' };
+        if (prompts.length === 2) {
+          turn2Started?.();
+          await new Promise((r) => { holdTurn2 = r; });
+          return { text: '别人插话了所以自动引用', conversationId: 'conv-q' };
+        }
+        if (prompt.includes('盯群跟进观察期')) return { text: '[[NO_REPLY]]', conversationId: 'conv-q' };
+        return { text: '[[REPLY_TO: 8805]]\n选定引用甲那条', conversationId: 'conv-q-pro' };
+      },
+    },
+    log: { info() {}, warn() {}, error() {} },
+  });
+  await bridge.start();
+  for (let i = 0; i < 80 && !bridge.health().onebot.ready; i++) await new Promise((r) => setTimeout(r, 15));
+
+  const emitGroup = (msgId, userId, nickname, segments) => bridge.client.onEvent({
+    post_type: 'message', message_type: 'group', group_id: 444,
+    self_id: 10000, user_id: userId, message_id: msgId, time: Math.floor(clock.now() / 1000),
+    sender: { nickname }, message: segments,
+  });
+
+  // 先让已知机器人和忽略机器人发过言，再由真人 @ 触发 -> 确认上下文绝不加载机器人画像
+  emitGroup(8800, 20099, '机器人同伴', [{ type: 'text', data: { text: '我也说一句' } }]);
+  emitGroup(8801, 20098, '忽略机器人', [{ type: 'text', data: { text: '忽略我' } }]);
+  emitGroup(8802, 20011, '群友甲', [{ type: 'at', data: { qq: '10000' } }, { type: 'text', data: { text: '在吗' } }]);
+  clock.advance(0);
+  for (let i = 0; i < 80 && sends.length < 1; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sends.length, 1);
+  // 无人插队 -> 不带冗余 reply 段
+  assert.deepEqual(sends[0].message, [{ type: 'text', data: { text: '直接回不重复引用' } }]);
+  const body1 = JSON.parse(prompts[0].split('\n').at(-1));
+  assert.equal(body1.users['20011'], '- 喜好：爱喝乌龙茶');
+  assert.equal(body1.users['20099'], undefined);
+  assert.equal(body1.users['20098'], undefined);
+
+  // 第 2 轮：模型思考期间群友乙插队发新消息 -> 发送时自动补上对 #8803 的 QQ 引用
+  const waitTurn2 = new Promise((r) => { turn2Started = r; });
+  emitGroup(8803, 20011, '群友甲', [{ type: 'at', data: { qq: '10000' } }, { type: 'text', data: { text: '问你个事' } }]);
+  clock.advance(0);
+  await waitTurn2;
+  emitGroup(8804, 20012, '群友乙', [{ type: 'text', data: { text: '我来插个新话题' } }]);
+  holdTurn2();
+  for (let i = 0; i < 80 && sends.length < 2; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[1].message, [
+    { type: 'reply', data: { id: '8803' } },
+    { type: 'text', data: { text: '别人插话了所以自动引用' } },
+  ]);
+  assert.equal(bridge.store.byMid('group:444', '9902')?.reply_to_mid, '8803');
+
+  // 跟进提示词动态反映 2 分钟配置且防单字感叹对号入座
+  clock.advance(500);
+  emitGroup(88041, 20011, '群友甲', [{ type: 'text', data: { text: '魔' } }]);
+  clock.advance(1100);
+  for (let i = 0; i < 80 && prompts.length < 3; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.match(prompts[2], /盯群跟进观察期（当前 2 分钟）/u);
+  assert.match(prompts[2], /单字感叹/u);
+
+  // 先过首次启动巡视（仍在 60s 冷却内）再让 2 分钟跟进窗和旧单字消息自然过期，随后发多人消息触发巡视
+  clock.advance(5000);
+  for (let i = 0; i < 40 && !bridge.health().groupProactive.lastScanAt; i++) await new Promise((r) => setTimeout(r, 10));
+  const firstScanAt = bridge.health().groupProactive.lastScanAt;
+  clock.advance(185000);
+  for (let i = 0; i < 40 && bridge.health().groupProactive.lastScanAt === firstScanAt; i++) await new Promise((r) => setTimeout(r, 10));
+  emitGroup(8805, 20011, '群友甲', [{ type: 'text', data: { text: '刚才排位打了个 35 杀' } }]);
+  emitGroup(8806, 20012, '群友乙', [{ type: 'text', data: { text: '晚上吃火锅吧' } }]);
+  clock.advance(60000);
+  for (let i = 0; i < 80 && sends.length < 3; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sends.length, 3);
+  assert.deepEqual(sends[2].message, [
+    { type: 'reply', data: { id: '8805' } },
+    { type: 'text', data: { text: '选定引用甲那条' } },
+  ]);
+  assert.match(prompts[3], /默认安静潜水、宁缺毋滥/u);
+  assert.match(prompts[3], /\[\[REPLY_TO: 消息编号\]\]/u);
+});

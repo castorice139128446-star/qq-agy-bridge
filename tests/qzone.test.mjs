@@ -575,8 +575,10 @@ test('collectRecentQzonePosts 支持 includeToday，qzonePrompt 默认通用并�
   ]);
   const generic = qzonePrompt('测试人设', '2026-12-25', [], false, false, []);
   assert.match(generic, /结合你的人设兴趣/u);
+  assert.match(generic, /严禁把 recentDiary 里的群友闲聊、玩梗或二创嫁接拼凑成官方/u);
   assert.doesNotMatch(generic, /原神|星穹铁道|绝区零|无畏契约|王者荣耀/u);
   const custom = qzonePrompt('测试人设', '2026-12-25', [], false, false, [{ date: '2026-12-24', content: '昨天抽卡' }], ['原神', '王者荣耀']);
   assert.match(custom, /选题以原神、王者荣耀为主/u);
+  assert.match(custom, /严禁把 recentDiary 里的群友闲聊、玩梗或二创嫁接拼凑成官方联动或游戏新闻/u);
   assert.match(custom, /优先在原神\/王者荣耀的新动态/u);
 });

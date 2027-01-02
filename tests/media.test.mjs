@@ -933,3 +933,39 @@ test('mediaHookDecision 放行文档表格文本参数并拒绝非法文件，sa
   assert.match(badPdf.body.files[0].reason, /PDF/u);
   await badPdf.release();
 });
+
+test('透明底白字 PNG 与透明底动图使用自适应高对比底色，不再铺纯白吞掉内容', async (t) => {
+  const dir = mediaDirectory(temp(t));
+  const whitePng = join(dir, pngName());
+  const darkGif = join(dir, 'transparent-anim.gif');
+  const gen = spawnSync(pythonBin, ['-E', '-P', '-c', [
+    'from PIL import Image; import sys',
+    'im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))',
+    'for x in range(16, 48):',
+    '    for y in range(24, 40): im.putpixel((x, y), (255, 255, 255, 255))',
+    'im.save(sys.argv[1])',
+    'frames = []',
+    'for i in range(3):',
+    '    f = Image.new("RGBA", (64, 64), (0, 0, 0, 0))',
+    '    for x in range(10 + i * 4, 30 + i * 4):',
+    '        for y in range(20, 40): f.putpixel((x, y), (250, 250, 250, 255))',
+    '    frames.append(f)',
+    'frames[0].save(sys.argv[2], save_all=True, append_images=frames[1:], duration=100, loop=0, disposal=2)',
+  ].join('\n'), whitePng, darkGif], { encoding: 'utf8' });
+  assert.equal(gen.status, 0, gen.stderr);
+
+  const flatViews = await sliceScreenshot(whitePng);
+  assert.equal(flatViews.length, 1);
+  assert.notEqual(flatViews[0], whitePng);
+  const checkPng = spawnSync(pythonBin, ['-E', '-P', '-c',
+    'from PIL import Image; import sys; im=Image.open(sys.argv[1]); assert im.getpixel((0,0))==(48,52,60) and im.getpixel((32,32))==(255,255,255)',
+    flatViews[0]], { encoding: 'utf8' });
+  assert.equal(checkPng.status, 0, checkPng.stderr);
+
+  const gifViews = await sliceScreenshot(darkGif);
+  assert.equal(gifViews.length, 3);
+  const checkGif = spawnSync(pythonBin, ['-E', '-P', '-c',
+    'from PIL import Image; import sys; im=Image.open(sys.argv[1]); bg=im.getpixel((0,0)); assert bg!=(255,255,255) and bg==(48,52,60)',
+    gifViews[0]], { encoding: 'utf8' });
+  assert.equal(checkGif.status, 0, checkGif.stderr);
+});

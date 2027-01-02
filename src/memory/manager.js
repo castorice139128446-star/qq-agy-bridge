@@ -201,6 +201,7 @@ export class MemoryManager {
     const evidence = new Set();
     const profiles = {};
     for (const id of ids) {
+      if (this.knownBots.has(id) || this.ignoredBots.has(id)) continue;
       const lines = this.userLines(chatKey, id);
       const text = clip(lines.map((line) => line.replace(marker, '')).join('\n').trim(), this.settings.maxUserProfileBytes);
       if (!text) continue;
@@ -346,7 +347,7 @@ export class MemoryManager {
     const speakerIds = [...new Set([
       ...triggers.toReversed().map((row) => row.senderId),
       ...rows.toReversed().filter((row) => !row.is_self).map((row) => row.sender_id),
-    ])].filter(isQqId).slice(0, 5);
+    ])].filter((id) => isQqId(id) && !this.knownBots.has(id) && !this.ignoredBots.has(id)).slice(0, 5);
     const { profiles: users, evidence: userEvidence } = this.userProfiles(chatKey, speakerIds);
     const diaryFiles = entries(folder).filter((entry) => entry.isFile() && /^\d{4}-\d\d-\d\d\.md$/u.test(entry.name));
     const diary = diaryFiles.map((entry) => entry.name).sort().slice(-3).flatMap((name) => this.visibleLines(chatKey, join(folder, name))
@@ -620,7 +621,10 @@ export class MemoryManager {
     const proposed = [response.group, ...Object.values(response.users)]
       .reduce((count, items) => count + (Array.isArray(items) ? items.length : 0), 0);
     let wroteProfiles = writeProfile(join(folder, 'GROUP.md'), response.group, this.settings.maxGroupProfileBytes);
-    for (const id of senderIds) wroteProfiles += writeProfile(this.userFile(chatKey, id), response.users[id], this.settings.maxUserProfileBytes, id);
+    for (const id of senderIds) {
+      if (this.knownBots.has(id) || this.ignoredBots.has(id)) continue;
+      wroteProfiles += writeProfile(this.userFile(chatKey, id), response.users[id], this.settings.maxUserProfileBytes, id);
+    }
     const hasProposedMemory = response.journal.length || Object.values(response.users).some((items) => Array.isArray(items) && items.length);
     if (hasProposedMemory && !matchedEvidence && wroteJournal === 0 && wroteProfiles === 0) {
       this.log.warn(`记忆摘要证据未匹配，改写本地摘录 ${chatKey}`);

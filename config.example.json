@@ -54,7 +54,7 @@
   },
   "presence": { "enabled": true, "onlineStatus": 10, "offlineStatus": 41, "extStatus": 0, "batteryStatus": 0 },
   "privateCatchup": { "enabled": true, "delayMs": 5000, "maxAgeMs": 86400000, "historyCount": 10, "maxFriends": 50 },
-  "replyStyle": { "enabled": true, "casualMaxChars": 30, "stripTrailingPeriod": true, "commaToSpace": true },
+  "replyStyle": { "enabled": true, "casualMaxChars": 30, "stripTrailingPeriod": true, "commaToSpace": false },
   "repeatChain": { "enabled": true, "minCount": 2, "windowMs": 180000, "cooldownMs": 600000 },
   "longForward": { "enabled": true, "groupMinChars": 280, "privateMinChars": 420, "minLines": 8 },
   "emojiReact": { "enabled": true },

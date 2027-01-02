@@ -97,7 +97,7 @@ export function stripReplyDirectives(text, { stripQqLines = true } = {}) {
 function stripControls(text, stripQqLines) {
   if (stripQqLines) text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:LIST|READ|SEND|POKE)_QQ[^\r\n\u2028\u2029]*/gimu, '');
   text = text.replace(/^[^\S\r\n\u2028\u2029]*[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:SET|CANCEL)_REMINDER[^\r\n\u2028\u2029]*/gimu, '');
-  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE|DOWNLOAD_FILE|CODE_(?:TASK|EDIT)|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
+  const marks = [...text.matchAll(/[\[［][^\S\r\n\u2028\u2029]*(?:[\[［][^\S\r\n\u2028\u2029]*)?(?:(?:COLLECT|SEND)_STICKER|(?:GENERATE|QZONE|SEARCH)_IMAGE|SEND_ORIGINAL|SEARCH_(?:PAGE|ARTIST)|RESEND_LAST_IMAGE|(?:SAVE|DELETE)_COMBO|(?:LEARN|FORGET)_MEME|NOTE_EVENT|NOTE_OWNER|FORGET_OWNER_NOTE|DOWNLOAD_FILE|CODE_(?:TASK|EDIT)|(?:SET|CANCEL)_REMINDER|(?:LIST|READ|SEND|POKE)_QQ|REPLY_TO|REACT|FOLLOW_REPEAT|(NO_REPLY))/giu)];
   let cursor = 0;
   let clean = '';
   for (const [index, mark] of marks.entries()) {
@@ -113,6 +113,15 @@ function stripControls(text, stripQqLines) {
 
 export function hasFollowRepeatDirective(text) {
   return typeof text === 'string' && /^[^\S\r\n]*\[\[FOLLOW_REPEAT\]\][^\S\r\n]*$/imu.test(outsideCode(text));
+}
+
+export function parseReplyToDirective(text) {
+  if (typeof text !== 'string') return '';
+  for (const line of outsideCode(text).split(/\r?\n/u)) {
+    const match = /^\[\[REPLY_TO:\s*#?(-?\d{1,19})\s*\]\]$/iu.exec(line.trim());
+    if (match && match[1] !== '0' && match[1] !== '-0') return match[1];
+  }
+  return '';
 }
 
 const emojiIds = new Map(Object.entries({

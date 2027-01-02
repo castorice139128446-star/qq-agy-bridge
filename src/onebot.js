@@ -193,18 +193,40 @@ function safeText(text) {
   return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/gu, '').trim();
 }
 
+export function validReplyMid(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const text = String(value).trim();
+  return /^-?\d{1,19}$/u.test(text) && text !== '0' && text !== '-0' ? text : '';
+}
+
 export function outgoingBubbles(input, scope, limit = 1000) {
   const segments = typeof input === 'string' ? [{ type: 'text', data: { text: input } }] : input;
   if (!Array.isArray(segments)) throw new Error('出站消息须为纯文本或消息段数组');
   const bubbles = [];
   let current = [];
   let size = 0;
+  let pendingReply = null;
   const flush = () => {
-    if (current.length) bubbles.push(current);
+    if (current.length) {
+      if (pendingReply && !bubbles.length) {
+        bubbles.push([pendingReply, ...current]);
+        pendingReply = null;
+      } else {
+        bubbles.push(current);
+      }
+    }
     current = [];
     size = 0;
   };
   for (const segment of segments) {
+    if (segment?.type === 'reply') {
+      const id = validReplyMid(segment.data?.id);
+      if (!id) throw new Error('无效出站引用消息 ID');
+      if (!pendingReply && !bubbles.length && !current.some((item) => item.type === 'reply')) {
+        pendingReply = { type: 'reply', data: { id } };
+      }
+      continue;
+    }
     if (segment?.type === 'at') {
       if (scope === 'private') continue;
       const qq = idString(segment.data?.qq);
@@ -222,7 +244,7 @@ export function outgoingBubbles(input, scope, limit = 1000) {
       size += 6;
       continue;
     }
-    if (segment?.type !== 'text') throw new Error('出站仅支持 text、at 和 face 消息段');
+    if (segment?.type !== 'text') throw new Error('出站仅支持 text、at、face 和 reply 消息段');
     let text = safeText(segment.data?.text);
     if (text && current.at(-1)?.type === 'at' && segment.data.text.startsWith(' ')) text = ' ' + text;
     if (!text) continue;
@@ -420,9 +442,13 @@ export class SendQueue {
     this.stats = { sent: 0, deduplicated: 0, rateLimited: 0, failed: 0 };
   }
 
-  send(chatKey, input, guard = () => true, replyTarget = '', { signal: parent } = {}) {
+  send(chatKey, input, guard = () => true, replyTarget = '', { signal: parent, replyToMid = '' } = {}) {
     const { scope, id } = readChatKey(chatKey);
     const bubbles = outgoingBubbles(input, scope);
+    const quoteId = validReplyMid(replyToMid);
+    if (quoteId && bubbles.length && bubbles[0][0]?.type !== 'reply') {
+      bubbles[0] = [{ type: 'reply', data: { id: quoteId } }, ...bubbles[0]];
+    }
     const signal = parent ? AbortSignal.any([parent, this.abort.signal]) : undefined;
     return this.enqueue(chatKey, async () => {
       let sent = false;
@@ -591,10 +617,10 @@ export class SendQueue {
 
   async recoverText(error, { chatKey, scope, id, segments, started, self, signal }) {
     if (signal.aborted || this.abort.signal.aborted || !isQqId(self) || self !== idString(this.selfId())
-        || !segments.every((part) => part.type === 'text' || part.type === 'face')
+        || !segments.every((part) => part.type === 'text' || part.type === 'face' || part.type === 'reply')
         || !(error?.name === 'TimeoutError' || error?.retcode === 200 || error?.retcode === '200'
           || /超时|\bretcode\s+200\b|waitForSelfEcho timeout/iu.test(error?.message ?? ''))) throw error;
-    const expectedText = trimDisplay(segments.map((part) => part.type === 'face' ? facePlaceholder('face', part.data) : part.data.text).join(''), 2500);
+    const expectedText = trimDisplay(segments.map((part) => part.type === 'reply' ? '' : part.type === 'face' ? facePlaceholder('face', part.data) : part.data.text).join(''), 2500);
     if (!expectedText) throw error;
     const group = scope === 'group';
     const params = group ? { group_id: id, count: 5 } : { user_id: id, count: 5 };
@@ -691,14 +717,17 @@ export class SendQueue {
     if (image?.delivered) {
       try { image.delivered(ts, msgId); } catch { this.log.warn('图片送达回调失败'); }
     }
+    const replyToMid = segments.find((segment) => segment.type === 'reply')?.data?.id ?? '';
     const content = recorded ?? image?.content ?? segments.map((segment) =>
-      segment.type === 'at' ? '@' + segment.data.qq
-        : segment.type === 'face' ? facePlaceholder('face', segment.data)
-          : segment.data.text).join('');
+      segment.type === 'reply' ? ''
+        : segment.type === 'at' ? '@' + segment.data.qq
+          : segment.type === 'face' ? facePlaceholder('face', segment.data)
+            : segment.data.text).join('');
     await this.onSent({ chatKey, scope, content, msgId, ts,
       ...(forward ? { forward: true } : recorded ? { file: true } : {}),
       ...(image ? { image: true } : {}), ...(image?.stickerId ? { stickerId: image.stickerId } : {}),
       ...(image?.path ? { imagePath: image.path, imageMd5: image.md5, resent: Boolean(image.bypassDedupe) } : {}),
+      ...(replyToMid ? { replyToMid } : {}),
       ...(replyTarget ? { replyTarget } : {}) });
     return true;
   }

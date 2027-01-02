@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { makeConfig } from '../src/config.js';
 import { parseStickerReply } from '../src/stickers.js';
 import { parseFileDirective, parseImageDirective, parseQqActionDirectives, parseReminderDirectives, hasNoReplyDirective,
-  hasFollowRepeatDirective, parseReactDirective, stripReplyDirectives } from '../src/directives.js';
+  hasFollowRepeatDirective, parseReactDirective, parseReplyToDirective, stripReplyDirectives } from '../src/directives.js';
 import { polishCasualReply, recentStyleHint, sanitizeUpstreamRefusal } from '../src/reply-style.js';
 import { RepeatTracker } from '../src/repeat-chain.js';
 import { TriggerGate } from '../src/trigger.js';
@@ -30,15 +30,27 @@ test('只处理英文拒答，保留引用、代码、正常解说与主人私�
 
 test('短句风格仅调整中文逗号与句号，按码点计长，提示只统计最近六条', () => {
   const style = makeConfig().replyStyle;
-  assert.equal(polishCasualReply('好呀，  马上来。', style), '好呀 马上来');
-  assert.equal(polishCasualReply('😀，好。', { ...style, casualMaxChars: 4 }), '😀 好');
+  assert.equal(style.commaToSpace, false);
+  assert.equal(polishCasualReply('好呀，  马上来。', style), '好呀，  马上来');
+  const spaced = { ...style, commaToSpace: true };
+  assert.equal(polishCasualReply('好呀，  马上来。', spaced), '好呀 马上来');
+  assert.equal(polishCasualReply('😀，好。', { ...spaced, casualMaxChars: 4 }), '😀 好');
   for (const text of ['太长'.repeat(16) + '。', '好，\n行。', 'https://example.org。', '\x60curl\x60。', 'D:\\x。', 'a/b。',
-    '1,000。', '2.5。', '“嗯”。', '【吉米奈状态】。', '真的？', '好！', '哎…', '哦...']) assert.equal(polishCasualReply(text, style), text);
+    '1,000。', '2.5。', '“嗯”。', '【吉米奈状态】。', '真的？', '好！', '哎…', '哦...']) assert.equal(polishCasualReply(text, spaced), text);
   for (const settings of [{ enabled: false }, { stripTrailingPeriod: false, commaToSpace: false }])
     assert.equal(polishCasualReply('好，嗯。', { ...style, ...settings }), '好，嗯。');
   assert.match(recentStyleHint(['笑死', '哦', '笑死我了']), /笑死/u);
   assert.match(recentStyleHint(['嗯呐', '好', '……', '啊']), /开头/u);
   assert.equal(recentStyleHint(['笑死笑死', '好', '嗯', '哎', '嗯', '哦', '笑死']), '');
+});
+
+test('REPLY_TO 引用指令只认独立行并支持正负消息号，清洗不漏出正文', () => {
+  assert.equal(parseReplyToDirective('[[REPLY_TO: -35450173]]\n这波确实离谱'), '-35450173');
+  assert.equal(parseReplyToDirective('  [[reply_to: #9081]]  \n接上'), '9081');
+  for (const bad of ['[[REPLY_TO: 0]]', '[[REPLY_TO: -0]]', '[[REPLY_TO: abc]]', '正文 [[REPLY_TO: 123]]', '```\n[[REPLY_TO: 123]]\n```']) {
+    assert.equal(parseReplyToDirective(bad), '');
+  }
+  assert.equal(stripReplyDirectives('[[REPLY_TO: -35450173]]\n这波确实离谱\n[[REPLY_TO: bad').trim(), '这波确实离谱');
 });
 
 test('复读和贴表情只认独立行，完整或残缺控制符不进正文', () => {

@@ -12,7 +12,7 @@ import { RepeatTracker } from './repeat-chain.js';
 import { ChatLessons } from './chat-lessons.js';
 import { RecentImages } from './recent-images.js';
 import {
-  outsideCode, stripReplyDirectives, hasFollowRepeatDirective, parseReactDirective, hasNoReplyDirective,
+  outsideCode, stripReplyDirectives, hasFollowRepeatDirective, parseReactDirective, parseReplyToDirective, hasNoReplyDirective,
   parseFileDirective, parseTextFileDirective, parseCodeDirective, unwrapCodeFence, parseImageDirective, parseImageSearchDirective,
   parseOriginalImageDirective, parseQqActionDirectives, parseReminderDirectives,
   parseLearningDirectives, parseSearchPageDirective, parseSearchArtistDirective, parseResendDirective,
@@ -26,7 +26,7 @@ import { hasSelfRefImages, ImageGenerator } from './image-gen.js';
 import { ImageSearcher } from './image-search.js';
 import { MemoryManager } from './memory/manager.js';
 import { MemoryStore } from './memory/store.js';
-import { definiteFailure, idString, normalizeEvent, OneBotClient, parseSegments, SendQueue, splitText } from './onebot.js';
+import { definiteFailure, idString, normalizeEvent, OneBotClient, parseSegments, SendQueue, splitText, validReplyMid } from './onebot.js';
 import { MediaService, safeLocalImagePath } from './media.js';
 import { PrivateCatchup } from './private-catchup.js';
 import { BurstQueue, TriggerGate } from './trigger.js';
@@ -245,7 +245,7 @@ export function createBridge(config, {
     client, brain, log, media, fetcher: qzoneCommentsFetch ?? qzoneFetch, clock: qzoneCommentsClock,
     ownerIds: config.access.ownerIds, ignoreBotIds: config.trigger.ignoreBotIds, knownBotIds: config.trigger.knownBotIds,
     persona: () => personaAt(dataDir).text,
-    profile: (uin) => memory.visibleLines(null, join(dataDir, 'memory', 'users', uin + '.md'), { global: true })
+    profile: (uin) => gate.isKnownBot(uin) || gate.isIgnored(uin) ? '' : memory.visibleLines(null, join(dataDir, 'memory', 'users', uin + '.md'), { global: true })
       .join('\n').trim().slice(0, Math.min(config.memory.maxUserProfileBytes, 1000)).toWellFormed(),
   });
 
@@ -377,7 +377,7 @@ export function createBridge(config, {
 
   const sender = new SendQueue(client, config.rateLimit, {
     log, stickerStore: stickers, selfId: () => selfId,
-    onSent: ({ chatKey, scope, content, msgId, ts, image, imagePath, imageMd5, resent, file, forward, replyTarget }) => {
+    onSent: ({ chatKey, scope, content, msgId, ts, image, imagePath, imageMd5, resent, file, forward, replyTarget, replyToMid = '' }) => {
       const localOnly = isAgyOpsReport(content) || (scope === 'private' && isOwnerReport(content));
       if (!localOnly && scope === 'group' && !stopping) {
         gate.noteGroupReply(chatKey);
@@ -386,11 +386,11 @@ export function createBridge(config, {
       if (!msgId || !selfId) return;
       const localPath = image && imagePath ? localMediaPath(dataDir, imagePath) : '';
       const media = localPath ? [{ type: 'image', localPath }] : [];
-      const saved = store.insert({ chatKey, scope, content, msgId, ts, senderId: selfId, senderName: config.bot.name, isSelf: true, replyTarget, localOnly, media });
+      const saved = store.insert({ chatKey, scope, content, msgId, ts, senderId: selfId, senderName: config.bot.name, isSelf: true, replyTarget, replyToMid, localOnly, media });
       if (localOnly) return;
       if (saved) memory.newMessage(chatKey);
-      else if (image || file || forward || replyTarget) {
-        store.annotateSelf(chatKey, msgId, selfId, image || file || forward ? content : null, replyTarget);
+      else if (image || file || forward || replyTarget || replyToMid) {
+        store.annotateSelf(chatKey, msgId, selfId, image || file || forward ? content : null, replyTarget, replyToMid);
         // SnowLuma may echo message_sent before the HTTP send returns its message ID.
         if (localPath) {
           const parts = store.mediaMessage(chatKey, msgId)?.media ?? [];
@@ -498,7 +498,7 @@ export function createBridge(config, {
     reply: async (chatKey, focus, signal) => {
       const session = store.session(chatKey);
       const rows = focus.map((row) => ({
-        msgId: row.msg_id, senderId: row.sender_id, senderName: row.sender_name, isSelf: Boolean(row.is_self),
+        msgId: row.msg_id, senderId: row.sender_id, senderName: row.sender_name, ts: row.ts, isSelf: Boolean(row.is_self),
         text: row.content, content: row.content,
         media: safeParseMedia(row.media_json), replyToMid: row.reply_to_mid ?? '', selfId,
       }));
@@ -610,13 +610,18 @@ export function createBridge(config, {
         + (groupTurn ? '在群聊中顺着约定自然接话即可，不要把私聊里的私人隐私或敏感信息主动抖落给无关群友。' : '')
       : '';
     const scene = groupTurn ? `群聊（群号 ${chat.groupId}）` : `私聊（对方 QQ ${chat.peerId}）`;
-    const replyStyle = (groupTurn ? '群聊默认用自然短句合并成一条消息回完，不要拆成多条气泡。' : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。不要把私聊当成群聊。')
+    const replyStyle = (groupTurn
+      ? '群聊像真人群友一样自然聊天，长短和句式按话题自由变化（可以随口两三个字应一句，也可以自然展开一两句，别每句都硬凑两截热评吐槽），合并成一条消息回完，不要拆成多条气泡。如果群里刚插进了别人新消息或你在回应上面某条具体发言，可在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 # 后的数字）带 QQ 引用回复。'
+      : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。长短按话题自然变化，不要把私聊当成群聊。')
       + '需要发 QQ 自带系统小表情时，直接在正文写 [表情:赞]、[表情:踩]、[表情:笑哭]、[表情:流汗]、[表情:doge] 等标准名称，后台会自动转成真正的 QQ 原生表情发出。';
     const catchupHint = rows.some((message) => message.offlineCatchup)
       ? '本轮私聊里有对方在你离线时发的消息。你刚上线看到，顺着内容自然接话即可，可以轻带一句刚上线看到，别机械道歉。' : '';
     const focusHint = '如果本轮 focus 有戳一戳（[戳了戳你]）、纯 @ 或极短唤醒词，先看 fresh 中紧挨 focus 之前、同一发言人刚发而你尚未回复的内容。戳一戳或纯 @ 时，以 preceding 列出的同一发言人前文为准，没有对应前文就当作对方没发新内容。对方刚说了正事、提了问题或发了图和链接，就先直接回应那条内容，可以顺口带一下被戳。没有符合条件的前文才简单应声或傲娇吐槽。别接别人的话题，也别复读事件标记。';
+    const followUpWindowLabel = config.trigger.followUpWindowMs >= 60000 && config.trigger.followUpWindowMs % 60000 === 0
+      ? `${config.trigger.followUpWindowMs / 60000} 分钟`
+      : `${Math.max(1, Math.round(config.trigger.followUpWindowMs / 1000))} 秒`;
     const followUpHint = followUpOnly
-      ? '你刚在这个群发过言，现在处于盯群跟进观察期（默认 1 分钟）。先判断本轮 focus 的新消息是不是接着对你说的，或在承接你刚才参与的话题。如果是，直接自然接话。群友彼此聊天、话题已结束或拿不准时，只输出单独一行 [[NO_REPLY]]，不要加字、发表情、收藏、画图或传文件。'
+      ? `你刚在这个群发过言，现在处于盯群跟进观察期（当前 ${followUpWindowLabel}）。先判断本轮 focus 的新消息是不是明确接着对你说的，或在承接你刚才参与的话题。如果是，直接自然接话。如果对方只是发了单字感叹（如单独一个“魔”“电”“草”“？”）、纯表情、转发，或明显是在点评群里别的图/和别人聊天、话题已结束、拿不准是不是在跟你说，别对号入座，只输出单独一行 [[NO_REPLY]]，不要加字、发表情、收藏、画图或传文件。`
       : '';
     const hasAnimatedGif = enriched.body.images?.some((group) => group.some((item) => item.gifFrame));
     const hasQuotedImage = enriched.body.images?.some((group) => group[0]?.quoted);
@@ -677,7 +682,7 @@ export function createBridge(config, {
       }
     }
     const proactiveHint = proactiveOnly
-      ? `你正在群里潜水看大家刚刚这几分钟的聊天（见 focus），没人 @ 你。先看真人原话，别被机器人同伴带偏。遇到有意思的话题、梗图、游戏动态，或者群友发短梗/热词/命中 memes 梗库时，顺嘴接一刀或抖个机灵；只有纯指令、误触刷屏或实在插不上嘴时才输出单独一行 [[NO_REPLY]] 继续潜水，宁缺毋滥。要开口就顺着 focus 里刚刚的真人或机器人同伴话题自然说 1 句大白话短话（通常 4～20 字，句式自然变化，别总凑“前半句 空格 后半句”的工整段子点评）；不要主动去回更早之前早就聊完冷掉的旧消息或旧图，但结合印象调侃群友平时的口头禅、习惯或立过的Flag，以及顺着大家此刻重提的往事往下接都没问题。克制表情包：多数时候只发纯文字即可，偶尔特别贴气氛时可以只发 1 张已收藏表情不配字，不要养成每说话必跟一张表情包的固定套路。发之前在心里默检一遍：换作高网感熟人在群里水群，这句够不够自然有趣、会不会端着架子说教？如果太正经或别扭就改成更随口带梗的短句，或干脆 [[NO_REPLY]] 不发。这一轮只有短句和已收藏表情可用。` : '';
+      ? `你正在群里潜水看大家刚刚这几分钟的聊天（见 focus），没人 @ 你。先看真人原话，别被机器人同伴带偏。默认安静潜水、宁缺毋滥：只有遇到真正有意思的话题、明显能自然接上的梗图/游戏动态，或大家聊得正热闹且你真有共鸣想插一嘴时再开口；像单发一条普通转发、纯单字感叹（如单独一个“魔”“草”“6”）、单个表情、流水账或别人私下寒暄，优先直接输出单独一行 [[NO_REPLY]] 继续潜水，绝不要为了刷存在感硬找话题打卡点评。要开口就顺着 focus 里刚刚的真人或同伴话题自然说 1 句大白话——长短和句式按语境自然变化，可以 2～6 字随口应一句，也可以自然说完整一句，别每条都硬凑“前半句 空格 后半句”的工整段子热评体；不要主动去回更早之前早就聊完冷掉的旧消息或旧图，但结合印象调侃群友平时的口头禅、习惯或立过的Flag，以及顺着大家此刻重提的往事往下接都没问题。如果 focus 里有多条不同人的消息，或你回复的那条已经隔了一小会儿，可在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 focus 中 # 后面的编号，不含 #），后台会自动带 QQ 引用发出，避免落到别人新话题底下显得答非所问。克制表情包：多数时候只发纯文字即可，偶尔特别贴气氛时可以只发 1 张已收藏表情不配字，不要养成每说话必跟一张表情包的固定套路。发之前在心里默检一遍：换作真人群友在群里水群，这句是不是真的有话可说、够自然不刻意？如果显得像硬点评、太正经或别扭，就改得更随口自然，或干脆 [[NO_REPLY]] 不发。这一轮只有短句、引用和已收藏表情可用。` : '';
     const codeDelegationEnabled = config.brain.code.enabled && allowTasks && singleHuman;
     const prevCodeSession = codeDelegationEnabled ? getCodeSession(chatKey) : null;
     const fileHint = !allowTasks ? '' : config.fileTransfer.enabled
@@ -834,9 +839,34 @@ export function createBridge(config, {
     let bubbles = sanitized.map((text) => codeBlock ? text : polishCasualReply(text, config.replyStyle)).filter(Boolean);
     if (navigation && !target) bubbles = ['请引用本会话里我发过的那张作品吧'];
     const react = reactEnabled && parseReactDirective(cleaned);
+    const explicitReplyTo = groupTurn ? parseReplyToDirective(cleaned) : '';
     const numericMid = (row) => {
       const mid = String(row.msgId ?? row.msg_id);
-      return !row.isSelf && !row.is_self && /^-?\d+$/u.test(mid) && Number(mid) !== 0 && Number.isSafeInteger(Number(mid)) ? mid : '';
+      return !row.isSelf && !row.is_self && validReplyMid(mid) ? mid : '';
+    };
+    const resolveQuoteMid = () => {
+      if (!groupTurn) return '';
+      if (explicitReplyTo) {
+        const recentMids = new Set([
+          ...rows.map(numericMid),
+          ...preceding.map(numericMid),
+          ...store.fresh(chatKey, Math.max(config.memory.freshTailCount, 24)).map(numericMid),
+        ].filter(Boolean));
+        if (recentMids.has(explicitReplyTo)) {
+          const target = store.byMid(chatKey, explicitReplyTo);
+          if (target && !target.is_self && !target.local_only) return target.msg_id;
+        }
+      }
+      const primary = rows.filter((row) => Boolean(numericMid(row)));
+      const candidates = primary.length ? primary : preceding.filter((row) => Boolean(numericMid(row)));
+      const senders = new Set(candidates.map((row) => String(row.senderId ?? row.sender_id ?? '')).filter(Boolean));
+      if (!candidates.length || senders.size !== 1) return '';
+      const target = store.byMid(chatKey, numericMid(candidates.at(-1)));
+      if (!target || target.is_self || target.local_only) return '';
+      const latest = store.fresh(chatKey, 1)[0];
+      const interleaved = Boolean(latest && latest.id > target.id && !latest.is_self && latest.sender_id !== target.sender_id);
+      const delayedProactive = proactiveOnly && (gate.now() - target.ts >= 25000);
+      return interleaved || delayedProactive ? target.msg_id : '';
     };
     const targetMid = react && (react.msgId
       ? [...preceding, ...rows].map(numericMid).find((mid) => mid === react.msgId)
@@ -922,8 +952,9 @@ export function createBridge(config, {
     const sendSticker = async () => sticker && guard()
       && sender.sendSticker(chatKey, sticker.id, sticker.md5, guard, replyTarget, { signal: proactiveSignal });
     if (proactiveOnly) {
+      const quoteMid = resolveQuoteMid();
       let sent = reply.sendBeforeText && await sendSticker();
-      if (sendText && guard()) sent = await sender.send(chatKey, proactiveText, guard, replyTarget, { signal: proactiveSignal }) || sent;
+      if (sendText && guard()) sent = await sender.send(chatKey, proactiveText, guard, replyTarget, { signal: proactiveSignal, replyToMid: quoteMid }) || sent;
       if (!reply.sendBeforeText) sent = await sendSticker() || sent;
       return sent ? 'sent' : proactiveSignal.aborted ? undefined : 'skipped';
     }
@@ -965,7 +996,10 @@ export function createBridge(config, {
           (Array.from(joined).length >= (groupTurn ? groupMinChars : privateMinChars) || joined.split(/\r?\n/u).length >= minLines)) {
         if (guard()) noteReply(await sender.sendForward(chatKey, bubbles, guard, { botName: config.bot.name, replyTarget }));
       } else {
-        for (const bubble of bubbles) if (guard()) noteReply(await sender.send(chatKey, bubble, guard, replyTarget));
+        const quoteMid = resolveQuoteMid();
+        for (const [index, bubble] of bubbles.entries()) {
+          if (guard()) noteReply(await sender.send(chatKey, bubble, guard, replyTarget, index === 0 && quoteMid ? { replyToMid: quoteMid } : undefined));
+        }
       }
       if (!reply.sendBeforeText) noteReply(await sendSticker());
     } catch (error) { sendError = error; }

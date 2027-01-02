@@ -775,7 +775,7 @@ test('巡视可静默或插话，额外指令无副作用，发言后自然跟�
     assert.equal(bridge.store.session('group:444').conversation_id, 'group-proactive-session');
     assert.equal(bridge.store.session('group:444').turn_count, 1);
     assert.deepEqual(calls[1].body.focus.map((line) => line.split(']: ').at(-1)), ['奶茶店有新口味', '是桂花乌龙奶茶']);
-    assert.deepEqual(mock.sends[0].data.message, [{ type: 'text', data: { text: '那杯奶茶听起来有点馋！' } }]);
+    assert.deepEqual(mock.sends[0].data.message, [{ type: 'reply', data: { id: '7904' } }, { type: 'text', data: { text: '那杯奶茶听起来有点馋！' } }]);
     assert.equal(bridge.store.byMid('group:444', '901').is_self, 1);
     assert.equal(external, 0);
     await emit(7905, '好喝，少糖刚刚好');
@@ -1939,7 +1939,7 @@ test('端到端 Mock WS/HTTP + 实际 spawn：静默入库、跨窗召回、延�
     await until(() => mock.sends.length >= 2, '召回复读两条');
     assert.equal(mock.sends[0].action, '/send_group_msg');
     assert.equal(mock.sends[0].data.group_id, '444');
-    assert.deepEqual(mock.sends.slice(0, 2).map(({ data }) => data.message[0].data.text), ['记得 阿梨之前提到桂花乌龙', '是 #101 那条']);
+    assert.deepEqual(mock.sends.slice(0, 2).map(({ data }) => data.message[0].data.text), ['记得，阿梨之前提到桂花乌龙', '是 #101 那条']);
     const originalConversation = bridge.store.session('group:444').conversation_id;
     assert(originalConversation);
     assert(mock.sends[0].at - start >= 60);
@@ -2825,7 +2825,7 @@ test('软称呼允许静默，混合明确触发仍回复，群贴表情限定�
   await until(() => mock.sends.length === 1, '表情失败仍发送');
   assert.deepEqual(reactions, [{ message_id: 3104, emoji_id: '182', set: true }]);
   assert(logs.some((line) => line.includes('贴表情失败')));
-  assert.equal(mock.sends[0].data.message[0].data.text, '笑死 懂了');
+  assert.equal(mock.sends[0].data.message[0].data.text, '笑死，懂了');
   mock.emit(event(3105, '[CQ:at,qq=10000] 再来'));
   await until(() => bridge.health().sends.sent === 2, '第二次');
   mock.emit(event(3106, '[CQ:at,qq=10000] 再问'));
@@ -2926,7 +2926,7 @@ test('入群按群合并去重，单人带 @，冷却、机器人、未授权群
   for (const id of [21, 21, 10000, 20099, 20098]) joinGroup(id);
   joinGroup(22, 999);
   await until(() => mock.sends.length === 1, '欢迎单人');
-  assert.deepEqual(mock.sends[0].data.message, [{ type: 'at', data: { qq: '21' } }, { type: 'text', data: { text: ' 欢迎呀 来玩' } }]);
+  assert.deepEqual(mock.sends[0].data.message, [{ type: 'at', data: { qq: '21' } }, { type: 'text', data: { text: ' 欢迎呀，来玩' } }]);
   assert.match(prompts[0].prompt, /橘子/u);
   assert(prompts[0].options.allowEmpty);
   joinGroup(25);
