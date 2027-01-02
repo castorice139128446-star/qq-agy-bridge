@@ -431,7 +431,8 @@ export function createBridge(config, {
     if (followUpOnly && !followUp) return;
     const rows = (followUpOnly ? active.filter((item) => item.followUp?.id === followUp.id) : active).map(({ message }) => message);
     const catchupCurrent = () => active.every(({ signal }) => !signal?.aborted);
-    const recipients = [...new Set((followUpOnly ? rows : triggers.map(({ message }) => message)).map(({ senderId }) => senderId))];
+    const triggerRows = followUpOnly ? rows : triggers.map(({ message }) => message);
+    const recipients = [...new Set(triggerRows.map(({ senderId }) => senderId))];
     const botPeerOnly = recipients.length > 0 && recipients.every((id) => gate.isKnownBot(id));
     const replyTarget = recipients.length === 1 ? recipients[0] : '';
     const tier = triggers.some(({ message }) => gate.isDeep(message)) ? 'deep' : 'chat';
@@ -486,7 +487,7 @@ export function createBridge(config, {
       const tracked = task.finally(release).finally(() => drawingTasks.delete(tracked));
       drawingTasks.add(tracked);
     };
-    try { await replyToTurn({ chatKey, tier, session, rows, preceding, enriched, retainForDrawing, followUp, replyTarget, catchupCurrent, botPeerOnly, nameOnly, triggerUser }); } finally {
+    try { await replyToTurn({ chatKey, tier, session, rows, triggerRows, preceding, enriched, retainForDrawing, followUp, replyTarget, catchupCurrent, botPeerOnly, nameOnly, triggerUser }); } finally {
       if (!retained) await release();
     }
   }, { ...triggerClock, log });
@@ -515,7 +516,7 @@ export function createBridge(config, {
     },
   });
 
-  async function replyToTurn({ chatKey, tier, session, rows, preceding, enriched, retainForDrawing, followUp,
+  async function replyToTurn({ chatKey, tier, session, rows, triggerRows = rows, preceding, enriched, retainForDrawing, followUp,
     replyTarget, catchupCurrent, botPeerOnly, nameOnly, proactiveSignal, triggerUser }) {
     const followUpOnly = Boolean(followUp);
     const proactiveOnly = Boolean(proactiveSignal);
@@ -611,7 +612,7 @@ export function createBridge(config, {
       : '';
     const scene = groupTurn ? `群聊（群号 ${chat.groupId}）` : `私聊（对方 QQ ${chat.peerId}）`;
     const replyStyle = (groupTurn
-      ? '群聊像真人群友一样自然聊天，长短和句式按话题自由变化（可以随口两三个字应一句，也可以自然展开一两句，别每句都硬凑两截热评吐槽），合并成一条消息回完，不要拆成多条气泡。如果群里刚插进了别人新消息或你在回应上面某条具体发言，可在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 # 后的数字）带 QQ 引用回复。'
+      ? '群聊像真人群友一样自然聊天，长短和句式按话题自由变化（可以随口两三个字应一句，也可以自然展开一两句，别每句都硬凑两截热评吐槽），合并成一条消息回完，不要拆成多条气泡。只有当你要回应的那条消息已经被下面新消息隔开至少 3 条时，才在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 # 后的数字）带 QQ 引用；只隔一两条或紧挨着时不用引用。'
       : '私聊默认像熟人一样自然简短，合并成一条消息回完，不要拆成多条气泡。长短按话题自然变化，不要把私聊当成群聊。')
       + '需要发 QQ 自带系统小表情时，直接在正文写 [表情:赞]、[表情:踩]、[表情:笑哭]、[表情:流汗]、[表情:doge] 等标准名称，后台会自动转成真正的 QQ 原生表情发出。';
     const catchupHint = rows.some((message) => message.offlineCatchup)
@@ -682,7 +683,7 @@ export function createBridge(config, {
       }
     }
     const proactiveHint = proactiveOnly
-      ? `你正在群里潜水看大家刚刚这几分钟的聊天（见 focus），没人 @ 你。先看真人原话，别被机器人同伴带偏。默认安静潜水、宁缺毋滥：只有遇到真正有意思的话题、明显能自然接上的梗图/游戏动态，或大家聊得正热闹且你真有共鸣想插一嘴时再开口；像单发一条普通转发、纯单字感叹（如单独一个“魔”“草”“6”）、单个表情、流水账或别人私下寒暄，优先直接输出单独一行 [[NO_REPLY]] 继续潜水，绝不要为了刷存在感硬找话题打卡点评。要开口就顺着 focus 里刚刚的真人或同伴话题自然说 1 句大白话——长短和句式按语境自然变化，可以 2～6 字随口应一句，也可以自然说完整一句，别每条都硬凑“前半句 空格 后半句”的工整段子热评体；不要主动去回更早之前早就聊完冷掉的旧消息或旧图，但结合印象调侃群友平时的口头禅、习惯或立过的Flag，以及顺着大家此刻重提的往事往下接都没问题。如果 focus 里有多条不同人的消息，或你回复的那条已经隔了一小会儿，可在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 focus 中 # 后面的编号，不含 #），后台会自动带 QQ 引用发出，避免落到别人新话题底下显得答非所问。克制表情包：多数时候只发纯文字即可，偶尔特别贴气氛时可以只发 1 张已收藏表情不配字，不要养成每说话必跟一张表情包的固定套路。发之前在心里默检一遍：换作真人群友在群里水群，这句是不是真的有话可说、够自然不刻意？如果显得像硬点评、太正经或别扭，就改得更随口自然，或干脆 [[NO_REPLY]] 不发。这一轮只有短句、引用和已收藏表情可用。` : '';
+      ? `你正在群里潜水看大家刚刚这几分钟的聊天（见 focus），没人 @ 你。先看真人原话，别被机器人同伴带偏。默认安静潜水、宁缺毋滥：只有遇到真正有意思的话题、明显能自然接上的梗图/游戏动态，或大家聊得正热闹且你真有共鸣想插一嘴时再开口；像单发一条普通转发、纯单字感叹（如单独一个“魔”“草”“6”）、单个表情、流水账或别人私下寒暄，优先直接输出单独一行 [[NO_REPLY]] 继续潜水，绝不要为了刷存在感硬找话题打卡点评。要开口就顺着 focus 里刚刚的真人或同伴话题自然说 1 句大白话——长短和句式按语境自然变化，可以 2～6 字随口应一句，也可以自然说完整一句，别每条都硬凑“前半句 空格 后半句”的工整段子热评体；不要主动去回更早之前早就聊完冷掉的旧消息或旧图，但结合印象调侃群友平时的口头禅、习惯或立过的Flag，以及顺着大家此刻重提的往事往下接都没问题。如果 focus 里有多条不同人的消息，且你要回的那条已经被后面至少 3 条新消息隔开，可在正文前独立一行写 [[REPLY_TO: 消息编号]]（填 focus 中 # 后面的编号，不含 #）带 QQ 引用发出；紧挨着或只隔一两条时不要引用，避免占屏。克制表情包：多数时候只发纯文字即可，偶尔特别贴气氛时可以只发 1 张已收藏表情不配字，不要养成每说话必跟一张表情包的固定套路。发之前在心里默检一遍：换作真人群友在群里水群，这句是不是真的有话可说、够自然不刻意？如果显得像硬点评、太正经或别扭，就改得更随口自然，或干脆 [[NO_REPLY]] 不发。这一轮只有短句、引用和已收藏表情可用。` : '';
     const codeDelegationEnabled = config.brain.code.enabled && allowTasks && singleHuman;
     const prevCodeSession = codeDelegationEnabled ? getCodeSession(chatKey) : null;
     const fileHint = !allowTasks ? '' : config.fileTransfer.enabled
@@ -846,6 +847,8 @@ export function createBridge(config, {
     };
     const resolveQuoteMid = () => {
       if (!groupTurn) return '';
+      const shouldQuote = (target) => Boolean(target && !target.is_self && !target.local_only
+        && store.countMessagesAfter(chatKey, target.id) >= 3);
       if (explicitReplyTo) {
         const recentMids = new Set([
           ...rows.map(numericMid),
@@ -854,19 +857,15 @@ export function createBridge(config, {
         ].filter(Boolean));
         if (recentMids.has(explicitReplyTo)) {
           const target = store.byMid(chatKey, explicitReplyTo);
-          if (target && !target.is_self && !target.local_only) return target.msg_id;
+          if (shouldQuote(target)) return target.msg_id;
         }
       }
-      const primary = rows.filter((row) => Boolean(numericMid(row)));
+      const primary = triggerRows.filter((row) => Boolean(numericMid(row)));
       const candidates = primary.length ? primary : preceding.filter((row) => Boolean(numericMid(row)));
       const senders = new Set(candidates.map((row) => String(row.senderId ?? row.sender_id ?? '')).filter(Boolean));
       if (!candidates.length || senders.size !== 1) return '';
       const target = store.byMid(chatKey, numericMid(candidates.at(-1)));
-      if (!target || target.is_self || target.local_only) return '';
-      const latest = store.fresh(chatKey, 1)[0];
-      const interleaved = Boolean(latest && latest.id > target.id && !latest.is_self && latest.sender_id !== target.sender_id);
-      const delayedProactive = proactiveOnly && (gate.now() - target.ts >= 25000);
-      return interleaved || delayedProactive ? target.msg_id : '';
+      return shouldQuote(target) ? target.msg_id : '';
     };
     const targetMid = react && (react.msgId
       ? [...preceding, ...rows].map(numericMid).find((mid) => mid === react.msgId)

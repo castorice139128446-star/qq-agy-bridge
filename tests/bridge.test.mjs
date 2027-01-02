@@ -775,7 +775,7 @@ test('巡视可静默或插话，额外指令无副作用，发言后自然跟�
     assert.equal(bridge.store.session('group:444').conversation_id, 'group-proactive-session');
     assert.equal(bridge.store.session('group:444').turn_count, 1);
     assert.deepEqual(calls[1].body.focus.map((line) => line.split(']: ').at(-1)), ['奶茶店有新口味', '是桂花乌龙奶茶']);
-    assert.deepEqual(mock.sends[0].data.message, [{ type: 'reply', data: { id: '7904' } }, { type: 'text', data: { text: '那杯奶茶听起来有点馋！' } }]);
+    assert.deepEqual(mock.sends[0].data.message, [{ type: 'text', data: { text: '那杯奶茶听起来有点馋！' } }]);
     assert.equal(bridge.store.byMid('group:444', '901').is_self, 1);
     assert.equal(external, 0);
     await emit(7905, '好喝，少糖刚刚好');

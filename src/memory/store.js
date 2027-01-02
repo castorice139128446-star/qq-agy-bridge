@@ -183,6 +183,12 @@ export class MemoryStore {
     return this.query('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE chat_key = ? AND is_self = 1 AND local_only = 0').get(chatKey).id;
   }
 
+  countMessagesAfter(chatKey, afterRowId) {
+    readChatKey(chatKey);
+    return this.query('SELECT COUNT(*) AS count FROM messages WHERE chat_key = ? AND id > ? AND recalled = 0 AND local_only = 0')
+      .get(chatKey, afterRowId)?.count ?? 0;
+  }
+
   groupChatKeys() {
     return this.query("SELECT DISTINCT chat_key FROM messages WHERE scope = 'group' AND local_only = 0").all().map(({ chat_key }) => chat_key);
   }

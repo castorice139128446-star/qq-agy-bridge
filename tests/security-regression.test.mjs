@@ -916,6 +916,8 @@ test('群聊插队自动带 QQ 引用、多发言巡视支持 REPLY_TO、跟进�
   const prompts = [];
   let holdTurn2 = null;
   let turn2Started = null;
+  let holdTurn3 = null;
+  let turn3Started = null;
   const config = makeConfig({
     healthPort: 0,
     bot: { selfId: '10000' },
@@ -951,7 +953,12 @@ test('群聊插队自动带 QQ 引用、多发言巡视支持 REPLY_TO、跟进�
         if (prompts.length === 2) {
           turn2Started?.();
           await new Promise((r) => { holdTurn2 = r; });
-          return { text: '别人插话了所以自动引用', conversationId: 'conv-q' };
+          return { text: '[[REPLY_TO: 8803]]\n只隔两条不该引用', conversationId: 'conv-q' };
+        }
+        if (prompts.length === 3) {
+          turn3Started?.();
+          await new Promise((r) => { holdTurn3 = r; });
+          return { text: '隔了三条自动引用', conversationId: 'conv-q' };
         }
         if (prompt.includes('盯群跟进观察期')) return { text: '[[NO_REPLY]]', conversationId: 'conv-q' };
         return { text: '[[REPLY_TO: 8805]]\n选定引用甲那条', conversationId: 'conv-q-pro' };
@@ -982,30 +989,44 @@ test('群聊插队自动带 QQ 引用、多发言巡视支持 REPLY_TO、跟进�
   assert.equal(body1.users['20099'], undefined);
   assert.equal(body1.users['20098'], undefined);
 
-  // 第 2 轮：模型思考期间群友乙插队发新消息 -> 发送时自动补上对 #8803 的 QQ 引用
+  // 第 2 轮：只隔了 2 条新消息 -> 即使模型写了 [[REPLY_TO]] 也不带引用，避免占屏
   const waitTurn2 = new Promise((r) => { turn2Started = r; });
   emitGroup(8803, 20011, '群友甲', [{ type: 'at', data: { qq: '10000' } }, { type: 'text', data: { text: '问你个事' } }]);
   clock.advance(0);
   await waitTurn2;
-  emitGroup(8804, 20012, '群友乙', [{ type: 'text', data: { text: '我来插个新话题' } }]);
+  emitGroup(8804, 20012, '群友乙', [{ type: 'text', data: { text: '插一句' } }]);
+  emitGroup(88040, 20013, '群友丙', [{ type: 'text', data: { text: '再插一句' } }]);
   holdTurn2();
   for (let i = 0; i < 80 && sends.length < 2; i++) await new Promise((r) => setTimeout(r, 15));
   assert.equal(sends.length, 2);
-  assert.deepEqual(sends[1].message, [
-    { type: 'reply', data: { id: '8803' } },
-    { type: 'text', data: { text: '别人插话了所以自动引用' } },
+  assert.deepEqual(sends[1].message, [{ type: 'text', data: { text: '只隔两条不该引用' } }]);
+
+  // 第 3 轮：隔了 3 条新消息 -> 发送时自动补上对 #88042 的 QQ 引用
+  const waitTurn3 = new Promise((r) => { turn3Started = r; });
+  emitGroup(88042, 20011, '群友甲', [{ type: 'at', data: { qq: '10000' } }, { type: 'text', data: { text: '这个要隔好几条' } }]);
+  clock.advance(0);
+  await waitTurn3;
+  emitGroup(88043, 20012, '群友乙', [{ type: 'text', data: { text: '新话题1' } }]);
+  emitGroup(88044, 20013, '群友丙', [{ type: 'text', data: { text: '新话题2' } }]);
+  emitGroup(88045, 20012, '群友乙', [{ type: 'text', data: { text: '新话题3' } }]);
+  holdTurn3();
+  for (let i = 0; i < 80 && sends.length < 3; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sends.length, 3);
+  assert.deepEqual(sends[2].message, [
+    { type: 'reply', data: { id: '88042' } },
+    { type: 'text', data: { text: '隔了三条自动引用' } },
   ]);
-  assert.equal(bridge.store.byMid('group:444', '9902')?.reply_to_mid, '8803');
+  assert.equal(bridge.store.byMid('group:444', '9903')?.reply_to_mid, '88042');
 
   // 跟进提示词动态反映 2 分钟配置且防单字感叹对号入座
   clock.advance(500);
-  emitGroup(88041, 20011, '群友甲', [{ type: 'text', data: { text: '魔' } }]);
+  emitGroup(88046, 20011, '群友甲', [{ type: 'text', data: { text: '魔' } }]);
   clock.advance(1100);
-  for (let i = 0; i < 80 && prompts.length < 3; i++) await new Promise((r) => setTimeout(r, 15));
-  assert.match(prompts[2], /盯群跟进观察期（当前 2 分钟）/u);
-  assert.match(prompts[2], /单字感叹/u);
+  for (let i = 0; i < 80 && prompts.length < 4; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.match(prompts[3], /盯群跟进观察期（当前 2 分钟）/u);
+  assert.match(prompts[3], /单字感叹/u);
 
-  // 先过首次启动巡视（仍在 60s 冷却内）再让 2 分钟跟进窗和旧单字消息自然过期，随后发多人消息触发巡视
+  // 先过首次启动巡视（仍在 60s 冷却内）再让 2 分钟跟进窗和旧单字消息自然过期，随后发多人消息（#8805 后隔 3 条）触发巡视
   clock.advance(5000);
   for (let i = 0; i < 40 && !bridge.health().groupProactive.lastScanAt; i++) await new Promise((r) => setTimeout(r, 10));
   const firstScanAt = bridge.health().groupProactive.lastScanAt;
@@ -1013,13 +1034,15 @@ test('群聊插队自动带 QQ 引用、多发言巡视支持 REPLY_TO、跟进�
   for (let i = 0; i < 40 && bridge.health().groupProactive.lastScanAt === firstScanAt; i++) await new Promise((r) => setTimeout(r, 10));
   emitGroup(8805, 20011, '群友甲', [{ type: 'text', data: { text: '刚才排位打了个 35 杀' } }]);
   emitGroup(8806, 20012, '群友乙', [{ type: 'text', data: { text: '晚上吃火锅吧' } }]);
+  emitGroup(8807, 20013, '群友丙', [{ type: 'text', data: { text: '好呀去哪家' } }]);
+  emitGroup(8808, 20012, '群友乙', [{ type: 'text', data: { text: '楼下那家就行' } }]);
   clock.advance(60000);
-  for (let i = 0; i < 80 && sends.length < 3; i++) await new Promise((r) => setTimeout(r, 15));
-  assert.equal(sends.length, 3);
-  assert.deepEqual(sends[2].message, [
+  for (let i = 0; i < 80 && sends.length < 4; i++) await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sends.length, 4);
+  assert.deepEqual(sends[3].message, [
     { type: 'reply', data: { id: '8805' } },
     { type: 'text', data: { text: '选定引用甲那条' } },
   ]);
-  assert.match(prompts[3], /默认安静潜水、宁缺毋滥/u);
-  assert.match(prompts[3], /\[\[REPLY_TO: 消息编号\]\]/u);
+  assert.match(prompts[4], /默认安静潜水、宁缺毋滥/u);
+  assert.match(prompts[4], /\[\[REPLY_TO: 消息编号\]\]/u);
 });
